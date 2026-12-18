@@ -33,3 +33,12 @@
 ## 상태 enum과 DB CHECK 값이 어긋날 위험 (5일차)
 - **문제:** 상태값이 Java enum과 Flyway SQL의 CHECK 두 곳에 있어, 한쪽만 바꾸면 런타임에 INSERT가 실패한다.
 - **해결:** `StatusEnumSchemaTest`가 마이그레이션 SQL의 CHECK 값을 읽어 enum과 순서까지 비교한다. Docker 없이 도는 단위 테스트라 빌드마다 잡힌다.
+
+## 1 CPU로 제한한 컨테이너에서 JVM이 Serial GC를 고름 (6일차)
+- **발견:** Prometheus 지표의 `jvm_gc_pause_seconds{gc="Copy"}`·`MarkSweepCompact`를 보고 앱 3개가 모두 Serial GC로 돈다는 걸 알았다.
+- **원인:** JVM은 CPU 2개 미만이거나 메모리 1792MB 미만이면 "서버급 머신"이 아니라고 보고 G1 대신 Serial GC를 쓴다. `cpus: 1.0`, `mem_limit: 768m`이 여기에 걸린다.
+- **판단:** 성능 측정 전에 GC를 명시적으로 고정해야 결과를 해석할 수 있다(예: `-XX:+UseG1GC`). 측정 단계에서 결정하고 ADR로 남긴다.
+
+## Windows에서 커밋한 gradlew가 CI에서 Permission denied (6일차, 예방)
+- **원인:** Windows 파일 시스템에는 실행 권한이 없어, 그대로 커밋하면 `gradlew`가 644로 올라간다.
+- **해결:** CI에 `chmod +x gradlew` 단계를 넣었고, 첫 커밋 때 `git update-index --chmod=+x gradlew`로 저장소에도 실행 권한을 기록한다.

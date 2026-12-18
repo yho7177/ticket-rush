@@ -9,3 +9,5 @@
 | [0005](0005-no-payment-fk-in-settlement.md) | 정산 테이블에 payment FK 없음 |
 | [0006](0006-money-types.md) | 금액 BIGINT, 수수료율 DECIMAL |
 | [0007](0007-fee-calculation.md) | 수수료는 BigDecimal로 계산, 원 미만 내림 |
+| [0008](0008-observability-provisioning.md) | 관측 설정은 파일·provisioning, 대시보드는 직접 작성 |
+| [0009](0009-ci-java-25.md) | CI는 Java 25로 gradle build |

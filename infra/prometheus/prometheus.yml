@@ -1,4 +1,3 @@
-# 6일차에 앱 3개 scrape 설정을 채운다. 지금은 Prometheus 자신만 수집한다.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -7,3 +6,18 @@ scrape_configs:
   - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]
+
+  # 앱 3개. compose 네트워크의 서비스명:포트로 붙는다.
+  # application 라벨로 Grafana 대시보드에서 앱을 고른다.
+  - job_name: ticket-rush-apps
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["ticketing-api:8080"]
+        labels:
+          application: ticketing-api
+      - targets: ["mock-pg:8081"]
+        labels:
+          application: mock-pg
+      - targets: ["settlement-batch:8082"]
+        labels:
+          application: settlement-batch

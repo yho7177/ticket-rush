@@ -1,0 +1,12 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: ticketing-api
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus

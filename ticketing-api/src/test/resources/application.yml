@@ -1,0 +1,8 @@
+# 테스트 전용: 아직 DB가 없으므로 JDBC/JPA 자동 구성을 끈다.
+# DB(MySQL Testcontainers)를 붙이는 날 이 설정을 지운다.
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
+      - org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration

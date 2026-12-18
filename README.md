@@ -25,7 +25,7 @@ docker compose up -d --build   # MySQL, Redis, Prometheus, Grafana, 앱 3개
 | 모듈 | 역할 | 포트 |
 |---|---|---|
 | `domain-core` | 공통 도메인(상태 enum, 수수료 계산)과 Flyway 마이그레이션 | — |
-| `ticketing-api` | 예매·결제 API (JPA, Redis) | 8080 |
+| `ticketing-api` | 공연·예매 API, 재고 차감 전략 5개 (JPA, Redis, Redisson) | 8080 |
 | `mock-pg` | 가짜 PG (결제 승인·취소, 정산 원장) | 8081 |
 | `settlement-batch` | PG 대사와 기획사 일 정산 배치 (Spring Batch) | 8082 |
 
@@ -34,7 +34,7 @@ docker compose up -d --build   # MySQL, Redis, Prometheus, Grafana, 앱 3개
 | 단계 | 내용 | 상태 |
 |---|---|---|
 | 1 | 뼈대: 멀티모듈, Docker Compose, Flyway 스키마, 수수료 계산, 관측, CI | 완료 |
-| 2 | 예매와 동시성 | 예정 |
+| 2 | 예매와 동시성: 예매 API, 재고 차감 전략 5개, 동시성·멱등 테스트 | 완료 |
 | 3 | 부하 테스트 | 예정 |
 | 4 | 결제·만료·환불 | 예정 |
 | 5 | 데이터 생성 | 예정 |

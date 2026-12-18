@@ -1,6 +1,7 @@
 [versions]
 spring-boot = "4.1.4"
 testcontainers = "2.0.5"
+redisson = "4.9.0"
 
 [libraries]
 spring-boot-dependencies = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
@@ -21,6 +22,7 @@ spring-boot-starter-batch-jdbc-test = { module = "org.springframework.boot:sprin
 spring-boot-starter-jdbc = { module = "org.springframework.boot:spring-boot-starter-jdbc" }
 spring-boot-starter-flyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }
 spring-boot-testcontainers = { module = "org.springframework.boot:spring-boot-testcontainers" }
+redisson = { module = "org.redisson:redisson", version.ref = "redisson" }
 micrometer-registry-prometheus = { module = "io.micrometer:micrometer-registry-prometheus" }
 flyway-core = { module = "org.flywaydb:flyway-core" }
 flyway-mysql = { module = "org.flywaydb:flyway-mysql" }

@@ -1,0 +1,29 @@
+package io.github.yho7177.ticketrush.ticketing.event;
+
+import java.util.List;
+import java.util.Optional;
+
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+public interface TicketGradeRepository extends JpaRepository<TicketGrade, Long> {
+
+    List<TicketGrade> findByEventIdOrderByIdAsc(Long eventId);
+
+    List<TicketGrade> findByEventIdIn(List<Long> eventIds);
+
+    /** 비관적 락: SELECT ... FOR UPDATE */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select g from TicketGrade g where g.id = :id")
+    Optional<TicketGrade> findByIdForUpdate(@Param("id") Long id);
+
+    /** 조건부 UPDATE: 재고가 모자라면 0행. version은 건드리지 않는다. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update TicketGrade g set g.remainingQuantity = g.remainingQuantity - :quantity "
+            + "where g.id = :id and g.remainingQuantity >= :quantity")
+    int decreaseIfEnough(@Param("id") Long id, @Param("quantity") int quantity);
+}

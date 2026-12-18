@@ -12,3 +12,6 @@
 | [0008](0008-observability-provisioning.md) | 관측 설정은 파일·provisioning, 대시보드는 직접 작성 |
 | [0009](0009-ci-java-25.md) | CI는 Java 25로 gradle build |
 | [0010](0010-shared-dockerfile-profiles.md) | 공용 Dockerfile 하나, local/docker 프로필 |
+| [0011](0011-two-layer-stock-defense.md) | 재고 2단 방어(Redis 선차감 + DB 마지막 방어선), 어긋나도 덜 팔리게 |
+| [0012](0012-pluggable-stock-strategies.md) | 재고 전략 5개를 설정으로 교체, 기본 conditional |
+| [0013](0013-event-status.md) | 공연 상태 OPEN/CLOSED 추가 (설계 문서와 다름, 스키마 변경 없음) |

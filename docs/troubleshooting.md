@@ -42,3 +42,19 @@
 ## Windows에서 커밋한 gradlew가 CI에서 Permission denied (6일차, 예방)
 - **원인:** Windows 파일 시스템에는 실행 권한이 없어, 그대로 커밋하면 `gradlew`가 644로 올라간다.
 - **해결:** CI에 `chmod +x gradlew` 단계를 넣었고, 첫 커밋 때 `git update-index --chmod=+x gradlew`로 저장소에도 실행 권한을 기록한다.
+
+## 낙관적 락 전략에서 데드락 위험 (2단계)
+- **원인:** Hibernate는 IDENTITY 엔티티를 `save()` 즉시 INSERT하고, 변경 감지 UPDATE는 flush 때 한다. 예매 INSERT의 FK 검사가 등급 행에 **공유 락**을 걸고, 이어지는 재고 UPDATE가 **배타 락**을 요구하면 두 트랜잭션이 서로를 기다린다.
+- **해결:** 재고 UPDATE를 `saveAndFlush`로 먼저 실행한 뒤 예매를 INSERT한다. 드물게 데드락 희생자가 돼도 재시도 대상에 넣었다.
+
+## 같은 요청에 전략마다 SOLD_OUT과 ALREADY_RESERVED가 다르게 나옴 (2단계)
+- **문제:** 이미 예매한 회원이 재고가 모자랄 때 다시 요청하면, DB 전략은 재고를 먼저 봐서 `SOLD_OUT`, Lua 전략은 중복을 먼저 봐서 `ALREADY_RESERVED`를 줬다.
+- **해결:** 전략을 부르기 전에 서비스에서 "이미 예매했는지"를 한 번 조회해 항상 `ALREADY_RESERVED`가 먼저 나오게 했다. 동시에 들어온 요청은 여전히 UNIQUE가 막는다. 재시도하는 회원이 락을 잡지 않는 효과도 있다.
+
+## Hibernate가 enum을 MySQL ENUM 타입으로 기대해 validate 실패 위험 (2단계)
+- **원인:** Hibernate 6.2+는 MySQL에서 `@Enumerated(STRING)`을 네이티브 `ENUM(...)`으로 매핑한다. 스키마는 `VARCHAR + CHECK`라 `ddl-auto=validate`가 타입 불일치로 볼 수 있다.
+- **해결:** enum 필드에 `@JdbcTypeCode(SqlTypes.VARCHAR)`를 붙였다.
+
+## Redisson 4에서 접속 비밀번호 설정 위치가 바뀜 (2단계)
+- **현상:** `SingleServerConfig.setPassword`·`setCredentialsResolver`가 deprecated.
+- **해결:** Redisson 4부터는 `Config.setPassword`·`setUsername`(최상위 Config)에 둔다. 접속 정보는 Spring의 `DataRedisConnectionDetails`에서 가져와 Testcontainers `@ServiceConnection`과도 같은 값을 쓴다.

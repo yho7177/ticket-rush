@@ -1,0 +1,11 @@
+# 설계 결정 기록 (ADR)
+
+| 번호 | 결정 |
+|---|---|
+| [0001](0001-spring-boot-4.md) | Spring Boot 3.5 대신 4.1 |
+| [0002](0002-monorepo-separate-runtime.md) | API·배치 한 저장소, 실행은 분리 |
+| [0003](0003-flyway-schema.md) | 스키마·Batch 메타를 Flyway로 관리 |
+| [0004](0004-fixed-container-resources.md) | 측정 전부터 컨테이너 자원 고정 |
+| [0005](0005-no-payment-fk-in-settlement.md) | 정산 테이블에 payment FK 없음 |
+| [0006](0006-money-types.md) | 금액 BIGINT, 수수료율 DECIMAL |
+| [0007](0007-fee-calculation.md) | 수수료는 BigDecimal로 계산, 원 미만 내림 |

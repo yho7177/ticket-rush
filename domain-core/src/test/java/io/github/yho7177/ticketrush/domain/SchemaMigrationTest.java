@@ -1,0 +1,148 @@
+package io.github.yho7177.ticketrush.domain;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.output.MigrateResult;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.mysql.MySQLContainer;
+
+/**
+ * db/migration 스크립트(V1~V3)를 실제 MySQL 8.4에 적용해 스키마와 핵심 제약을 확인한다.
+ * Docker가 없으면 건너뛴다.
+ */
+@Testcontainers(disabledWithoutDocker = true)
+class SchemaMigrationTest {
+
+    @Container
+    static MySQLContainer mysql = new MySQLContainer("mysql:8.4");
+
+    static MigrateResult migrateResult;
+
+    @BeforeAll
+    static void migrate() {
+        migrateResult = Flyway.configure()
+                .dataSource(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword())
+                .locations("classpath:db/migration")
+                .load()
+                .migrate();
+    }
+
+    @Test
+    void 마이그레이션_3개가_모두_적용된다() {
+        assertThat(migrateResult.success).isTrue();
+        assertThat(migrateResult.migrationsExecuted).isEqualTo(3);
+    }
+
+    @Test
+    void 예매_정산_테이블_11개가_생긴다() throws SQLException {
+        assertThat(tableNames()).contains(
+                "member", "organizer", "event", "ticket_grade", "reservation", "payment", "refund",
+                "pg_transaction", "reconciliation_result", "settlement_detail", "settlement");
+    }
+
+    @Test
+    void Spring_Batch_메타_테이블이_생긴다() throws SQLException {
+        assertThat(tableNames()).contains(
+                "BATCH_JOB_INSTANCE", "BATCH_JOB_EXECUTION", "BATCH_JOB_EXECUTION_PARAMS",
+                "BATCH_JOB_EXECUTION_CONTEXT", "BATCH_STEP_EXECUTION", "BATCH_STEP_EXECUTION_CONTEXT",
+                "BATCH_JOB_INSTANCE_SEQ", "BATCH_JOB_EXECUTION_SEQ", "BATCH_STEP_EXECUTION_SEQ");
+    }
+
+    @Test
+    void 같은_회원이_같은_공연을_두_번_예매하면_예외가_난다() throws SQLException {
+        try (Connection conn = connect(); Statement st = conn.createStatement()) {
+            long memberId = insert(st, "INSERT INTO member (email, name, created_at) VALUES ('dup@test.io', '중복', NOW(6))");
+            long eventId = seedEvent(st);
+            long gradeId = insert(st, "INSERT INTO ticket_grade (event_id, name, price, total_quantity, remaining_quantity) "
+                    + "VALUES (" + eventId + ", 'R', 150000, 10, 10)");
+
+            st.executeUpdate(reservationSql(eventId, gradeId, memberId, "idem-1"));
+
+            assertThatThrownBy(() -> st.executeUpdate(reservationSql(eventId, gradeId, memberId, "idem-2")))
+                    .isInstanceOf(SQLIntegrityConstraintViolationException.class)
+                    .hasMessageContaining("uk_reservation_event_member");
+        }
+    }
+
+    @Test
+    void 같은_멱등키로_두_번_예매하면_예외가_난다() throws SQLException {
+        try (Connection conn = connect(); Statement st = conn.createStatement()) {
+            long m1 = insert(st, "INSERT INTO member (email, name, created_at) VALUES ('idem-a@test.io', 'A', NOW(6))");
+            long m2 = insert(st, "INSERT INTO member (email, name, created_at) VALUES ('idem-b@test.io', 'B', NOW(6))");
+            long eventId = seedEvent(st);
+            long gradeId = insert(st, "INSERT INTO ticket_grade (event_id, name, price, total_quantity, remaining_quantity) "
+                    + "VALUES (" + eventId + ", 'S', 99000, 10, 10)");
+
+            st.executeUpdate(reservationSql(eventId, gradeId, m1, "same-key"));
+
+            assertThatThrownBy(() -> st.executeUpdate(reservationSql(eventId, gradeId, m2, "same-key")))
+                    .isInstanceOf(SQLIntegrityConstraintViolationException.class)
+                    .hasMessageContaining("uk_reservation_idempotency_key");
+        }
+    }
+
+    @Test
+    void 잔여_수량이_음수가_되면_CHECK_제약으로_막힌다() throws SQLException {
+        try (Connection conn = connect(); Statement st = conn.createStatement()) {
+            long eventId = seedEvent(st);
+            long gradeId = insert(st, "INSERT INTO ticket_grade (event_id, name, price, total_quantity, remaining_quantity) "
+                    + "VALUES (" + eventId + ", 'A', 50000, 1, 1)");
+
+            st.executeUpdate("UPDATE ticket_grade SET remaining_quantity = remaining_quantity - 1 WHERE id = " + gradeId);
+
+            assertThatThrownBy(() -> st.executeUpdate(
+                    "UPDATE ticket_grade SET remaining_quantity = remaining_quantity - 1 WHERE id = " + gradeId))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("ck_ticket_grade_remaining");
+        }
+    }
+
+    private static Connection connect() throws SQLException {
+        return DriverManager.getConnection(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword());
+    }
+
+    private static List<String> tableNames() throws SQLException {
+        List<String> names = new ArrayList<>();
+        try (Connection conn = connect();
+             ResultSet rs = conn.getMetaData().getTables(conn.getCatalog(), null, "%", new String[] {"TABLE"})) {
+            while (rs.next()) {
+                names.add(rs.getString("TABLE_NAME"));
+            }
+        }
+        return names;
+    }
+
+    private static long seedEvent(Statement st) throws SQLException {
+        long organizerId = insert(st, "INSERT INTO organizer (name, platform_fee_rate, created_at) VALUES ('기획사', 0.0500, NOW(6))");
+        return insert(st, "INSERT INTO event (organizer_id, title, venue, starts_at, sale_starts_at, sale_ends_at, status) "
+                + "VALUES (" + organizerId + ", '공연', '공연장', NOW(6) + INTERVAL 30 DAY, NOW(6), NOW(6) + INTERVAL 7 DAY, 'ON_SALE')");
+    }
+
+    private static String reservationSql(long eventId, long gradeId, long memberId, String idempotencyKey) {
+        return "INSERT INTO reservation (event_id, ticket_grade_id, member_id, quantity, status, expires_at, idempotency_key, created_at) "
+                + "VALUES (" + eventId + ", " + gradeId + ", " + memberId + ", 1, 'PENDING_PAYMENT', NOW(6) + INTERVAL 10 MINUTE, '"
+                + idempotencyKey + "', NOW(6))";
+    }
+
+    private static long insert(Statement st, String sql) throws SQLException {
+        st.executeUpdate(sql, Statement.RETURN_GENERATED_KEYS);
+        try (ResultSet keys = st.getGeneratedKeys()) {
+            keys.next();
+            return keys.getLong(1);
+        }
+    }
+}

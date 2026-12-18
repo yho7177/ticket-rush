@@ -10,7 +10,7 @@ import org.testcontainers.mysql.MySQLContainer;
  * MySQL·Redis 컨테이너를 테스트 JVM 전체에서 한 번만 띄우고, 모든 통합 테스트가 같은 Spring 컨텍스트를 쓴다.
  * Docker가 없으면 건너뛴다.
  */
-@SpringBootTest
+@SpringBootTest(properties = "ticketing.scheduling.enabled=false")
 @Testcontainers(disabledWithoutDocker = true)
 public abstract class IntegrationTestSupport {
 

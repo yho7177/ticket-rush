@@ -68,3 +68,13 @@
 - **현상:** 풀 10에서 Hikari 대기가 9,965까지 쌓여 풀이 병목처럼 보였다. 30으로 늘려도 TPS가 그대로였고 낙관적 락은 25% 느려졌다.
 - **원인:** 앱 CPU가 이미 2코어 한도(약 200%)였다. 대기는 결과일 뿐이고, 늘어난 커넥션은 같은 등급 행 하나(hot row)의 락을 기다리는 데 쓰였다(행 락 대기 합 5~6배).
 - **해결:** 풀은 10으로 두고, 병목을 볼 때 풀 대기만이 아니라 앱·DB CPU와 `Innodb_row_lock_*`를 같이 기록하도록 측정 스크립트를 고쳤다.
+
+## mock-pg가 RestClient.Builder 빈이 없어 뜨지 않음 (4단계)
+- **현상:** 웹훅 발송 클래스에 `RestClient.Builder`를 주입받게 하자 컨텍스트 로딩 테스트가 `NoSuchBeanDefinitionException`으로 실패했다.
+- **원인:** Spring Boot 4는 자동 설정이 모듈로 쪼개져 있어, `spring-boot-starter-webmvc`만으로는 `RestClient.Builder` 자동 설정(restclient 모듈)이 들어오지 않는다.
+- **해결:** 빌더를 주입받지 않고 `RestClient.create()` / `RestClient.builder()`로 직접 만든다(타임아웃은 `JdkClientHttpRequestFactory`로 지정). 모듈 의존성을 늘리지 않았다.
+
+## docker compose가 8080·8081 포트를 열지 못함 (4단계)
+- **현상:** 지속 부하 스크립트가 앱을 다시 띄우자 `ports are not available: ... listen tcp 0.0.0.0:8080: bind: An attempt was made to access a socket in a way forbidden by its access permissions`. 8080을 쓰는 프로세스는 없었다.
+- **원인:** Windows(Hyper-V/WinNAT)가 TCP 8048~8147을 예약 범위로 잡았다(`netsh interface ipv4 show excludedportrange protocol=tcp`). 예약 범위는 재부팅·WinNAT 재시작 때마다 바뀐다.
+- **해결:** 호스트 포트를 환경 변수(`TICKETING_API_PORT`, `MOCK_PG_PORT`, `SETTLEMENT_BATCH_PORT`)로 바꿀 수 있게 하고 측정은 18080·18081로 했다. 기본 포트로 되돌리려면 관리자 PowerShell에서 `net stop winnat; net start winnat`.

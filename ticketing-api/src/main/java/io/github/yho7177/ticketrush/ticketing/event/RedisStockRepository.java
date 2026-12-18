@@ -69,6 +69,25 @@ public class RedisStockRepository {
         redis.opsForValue().decrement(stockKey(gradeId), quantity);
     }
 
+    /** 만료·취소·환불로 DB 재고를 돌려놓은 뒤(커밋 후) Redis도 돌려놓는다. */
+    public void increase(long gradeId, int quantity) {
+        redis.opsForValue().increment(stockKey(gradeId), quantity);
+    }
+
+    /** 키가 없으면 null */
+    public Integer get(long gradeId) {
+        String value = redis.opsForValue().get(stockKey(gradeId));
+        return value == null ? null : Integer.parseInt(value);
+    }
+
+    /** 재동기화: 예매한 회원 Set을 DB 기준으로 다시 만든다. */
+    public void replaceReservedMembers(long eventId, List<Long> memberIds) {
+        redis.delete(reservedKey(eventId));
+        if (!memberIds.isEmpty()) {
+            redis.opsForSet().add(reservedKey(eventId), memberIds.stream().map(String::valueOf).toArray(String[]::new));
+        }
+    }
+
     /** 중복 확인 + 재고 차감 + Set 추가를 한 번에. 결과는 OK / SOLD_OUT / ALREADY_RESERVED / STOCK_NOT_LOADED. */
     public long tryReserve(long gradeId, long eventId, long memberId, int quantity) {
         Long result = redis.execute(RESERVE, List.of(stockKey(gradeId), reservedKey(eventId)),

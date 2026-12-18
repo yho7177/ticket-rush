@@ -29,7 +29,19 @@ docker compose up -d --no-deps --force-recreate ticketing-api
 docker compose --profile load run --rm --no-deps -e VUS=2000 k6 run -o experimental-prometheus-rw /scripts/open-run.js
 ```
 
-`SET @event_id = <공연 id>;` 뒤에 `verify.sql`을 붙여 실행하면 판매 결과를 검증한다. Redis 재고는 `docker compose exec redis redis-cli -n 1 GET stock:<등급 id>`.
+`SET @event_id = <공연 id>;` 뒤에 `verify.sql`(재고·예매)이나 `verify-payments.sql`(결제·환불)을 붙여 실행하면 판매 결과를 검증한다. Redis 재고는 `docker compose exec redis redis-cli -n 1 GET stock:<등급 id>`.
+
+## 지속 부하 (4단계: 결제·환불·취소·만료)
+
+```powershell
+.\load-test\run-sustained.ps1                                   # 15건/초 × 10분, 재고 3,000, 결제 기한 1분
+.\load-test\run-sustained.ps1 -Duration 1m -Stock 300 -SkipBuild # 빠르게 확인
+.\load-test\run-sustained.ps1 -ApiPort 18080 -PgPort 18081       # Windows가 8080대를 예약해 막을 때
+```
+
+`sustained.js`가 회원마다 예매 뒤 결제 55% · 기한 직전 결제 5% · 결제 뒤 환불 10% · 결제 전 취소 15%(그중 절반은 다시 예매해 결제) · 이탈 15%로 행동한다.
+mock-pg는 compose 기본값(지연 50~500ms, 거절 5%, 응답 타임아웃 3%, 웹훅 중복 10%)으로 돈다.
+끝나면 만료·결제 복구가 다 돌 때까지 기다린 뒤 `verify.sql`, `verify-payments.sql`, Redis 재고, 재고 검사 API, mock-pg 거래 CSV(`data/pg-files`)를 비교해 `results/sustained-<시각>/summary.md`에 쓴다.
 
 ## 보는 곳
 

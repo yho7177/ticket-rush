@@ -26,4 +26,9 @@ public interface TicketGradeRepository extends JpaRepository<TicketGrade, Long> 
     @Query("update TicketGrade g set g.remainingQuantity = g.remainingQuantity - :quantity "
             + "where g.id = :id and g.remainingQuantity >= :quantity")
     int decreaseIfEnough(@Param("id") Long id, @Param("quantity") int quantity);
+
+    /** 만료·취소·환불로 재고를 돌려놓는다. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update TicketGrade g set g.remainingQuantity = g.remainingQuantity + :quantity where g.id = :id")
+    int increase(@Param("id") Long id, @Param("quantity") int quantity);
 }

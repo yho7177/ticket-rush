@@ -31,7 +31,7 @@ public class ReservationWriter {
 
     static RuntimeException translate(DataIntegrityViolationException e) {
         String message = String.valueOf(e.getMostSpecificCause().getMessage());
-        if (message.contains("uk_reservation_event_member") || message.contains("uk_reservation_idempotency_key")) {
+        if (message.contains("uk_reservation_event_active_member") || message.contains("uk_reservation_idempotency_key")) {
             return new DuplicateReservationException(e);
         }
         if (message.contains("ck_ticket_grade_remaining")) {

@@ -9,3 +9,6 @@ spring:
       port: ${REDIS_PORT:6379}
       # 부하 테스트는 1번 DB를 써서 개발 데이터와 섞이지 않게 한다
       database: ${REDIS_DATABASE:0}
+ticketing:
+  pg:
+    base-url: http://mock-pg:8081

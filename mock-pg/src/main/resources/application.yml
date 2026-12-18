@@ -13,3 +13,17 @@ management:
     web:
       exposure:
         include: health, info, prometheus
+
+# 기본값은 "얌전한" PG. compose(docker 프로필)와 부하 테스트에서 환경 변수로 거칠게 만든다
+#   MOCKPG_TIMEOUT_RATE=0.05 MOCKPG_FAILURE_RATE=0.05 MOCKPG_DUPLICATE_WEBHOOK_RATE=0.3 ...
+mockpg:
+  delay-min: 20ms
+  delay-max: 100ms
+  timeout-rate: 0
+  timeout-delay: 5s
+  failure-rate: 0
+  duplicate-webhook-rate: 0
+  webhook-url: http://localhost:8080/api/pg/webhooks
+  webhook-delay: 200ms
+  fee-rate: 0.025
+  files-dir: ./data/pg-files

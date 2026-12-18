@@ -34,6 +34,22 @@ ticketing:
     redisson:
       wait-time: 30s
       lease-time: 10s
+  pg:
+    base-url: http://localhost:8081
+    connect-timeout: 1s
+    # 넘기면 "모름"으로 보고 PG 조회로 확인한다
+    read-timeout: 3s
+  payment:
+    recover-after: 10s
+    give-up-after: 2m
+  jobs:
+    batch-size: 500
+  # 스케줄 작업. 테스트에서는 꺼 두고 직접 부른다
+  scheduling:
+    enabled: true
+    expiry-interval: 60s
+    payment-recovery-interval: 30s
+    stock-check-interval: 5m
 
 management:
   endpoints:

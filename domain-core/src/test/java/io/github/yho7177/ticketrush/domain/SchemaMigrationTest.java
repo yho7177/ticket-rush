@@ -21,7 +21,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /**
- * db/migration 스크립트(V1~V3)를 실제 MySQL 8.4에 적용해 스키마와 핵심 제약을 확인한다.
+ * db/migration 스크립트(V1~V5)를 실제 MySQL 8.4에 적용해 스키마와 핵심 제약을 확인한다.
  * Docker가 없으면 건너뛴다.
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -42,9 +42,9 @@ class SchemaMigrationTest {
     }
 
     @Test
-    void 마이그레이션_3개가_모두_적용된다() {
+    void 마이그레이션_5개가_모두_적용된다() {
         assertThat(migrateResult.success).isTrue();
-        assertThat(migrateResult.migrationsExecuted).isEqualTo(3);
+        assertThat(migrateResult.migrationsExecuted).isEqualTo(5);
     }
 
     @Test
@@ -63,7 +63,7 @@ class SchemaMigrationTest {
     }
 
     @Test
-    void 같은_회원이_같은_공연을_두_번_예매하면_예외가_난다() throws SQLException {
+    void 같은_회원이_같은_공연에_판매_중인_예매를_두_건_만들면_예외가_난다() throws SQLException {
         try (Connection conn = connect(); Statement st = conn.createStatement()) {
             long memberId = insert(st, "INSERT INTO member (email, name, created_at) VALUES ('dup@test.io', '중복', NOW(6))");
             long eventId = seedEvent(st);
@@ -74,7 +74,11 @@ class SchemaMigrationTest {
 
             assertThatThrownBy(() -> st.executeUpdate(reservationSql(eventId, gradeId, memberId, "idem-2")))
                     .isInstanceOf(SQLIntegrityConstraintViolationException.class)
-                    .hasMessageContaining("uk_reservation_event_member");
+                    .hasMessageContaining("uk_reservation_event_active_member");
+
+            // 만료되면 같은 회원이 다시 예매할 수 있다(V5)
+            st.executeUpdate("UPDATE reservation SET status = 'EXPIRED' WHERE idempotency_key = 'idem-1'");
+            st.executeUpdate(reservationSql(eventId, gradeId, memberId, "idem-2"));
         }
     }
 

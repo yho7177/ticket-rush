@@ -23,6 +23,9 @@ class ReservationErrorResponseTest {
     @Autowired MockMvc mvc;
 
     @MockitoBean ReservationService reservationService;
+    @MockitoBean ReservationCancelService cancelService;
+    // 웹 슬라이스에도 필터(IdempotencyFilter)는 올라온다. Idempotency-Key 없는 요청은 Redis를 건드리지 않는다
+    @MockitoBean org.springframework.data.redis.core.StringRedisTemplate redis;
 
     @Test
     void Spring_Data_Redis_연결_실패는_503() throws Exception {

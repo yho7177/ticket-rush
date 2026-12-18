@@ -92,9 +92,9 @@ public class ReservationService {
         if (!memberRepository.existsById(memberId)) {
             throw new BusinessException(ErrorCode.MEMBER_NOT_FOUND);
         }
-        // 이미 예매한 회원은 재고를 건드리기 전에 답한다(같은 키면 처음 결과). 전략마다 "매진"과 "이미 예매" 중 무엇이 먼저
+        // 판매 중인 예매가 있는 회원은 재고를 건드리기 전에 답한다(같은 키면 처음 결과). 만료·취소된 예매만 있으면 다시 예매할 수 있다. 전략마다 "매진"과 "이미 예매" 중 무엇이 먼저
         // 나오는지 달라지지 않게 하고, 재시도하는 회원이 락을 잡지 않게 한다. 동시 요청은 UNIQUE가 막는다.
-        if (reservationRepository.existsByEventIdAndMemberId(eventId, memberId)) {
+        if (reservationRepository.existsActive(eventId, memberId)) {
             return resolveDuplicate(eventId, memberId, key);
         }
 
@@ -113,7 +113,7 @@ public class ReservationService {
      * 중복이 감지됐을 때 응답을 정한다.
      * <ol>
      *   <li>같은 Idempotency-Key의 예매가 커밋돼 있으면 그 결과(200)</li>
-     *   <li>이 회원의 다른 예매가 커밋돼 있으면 ALREADY_RESERVED</li>
+     *   <li>이 회원의 판매 중인 다른 예매가 커밋돼 있으면 ALREADY_RESERVED</li>
      *   <li>둘 다 없으면 같은 회원의 요청이 아직 처리 중(커밋 전)이다 → REQUEST_IN_PROGRESS.
      *       Redis Lua 전략에서 같은 키가 동시에 오면 여기로 온다. DB 전략은 MySQL이 커밋 전 중복 INSERT를
      *       기다리게 하므로 1·2번으로 끝난다.</li>
@@ -124,7 +124,7 @@ public class ReservationService {
         if (sameKey.isPresent()) {
             return replay(sameKey.get(), memberId);
         }
-        if (reservationRepository.existsByEventIdAndMemberId(eventId, memberId)) {
+        if (reservationRepository.existsActive(eventId, memberId)) {
             // 그 사이 같은 키의 요청이 커밋됐을 수 있어 한 번 더 본다
             return reservationRepository.findByIdempotencyKey(key)
                     .map(r -> replay(r, memberId))

@@ -105,6 +105,9 @@ services:
       DB_NAME: ${TICKETING_DB_NAME:-ticket}
       REDIS_DATABASE: ${TICKETING_REDIS_DB:-0}
       SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${TICKETING_DB_POOL_SIZE:-10}
+      # 결제 기한·만료 주기. 지속 부하(load-test/run-sustained.ps1)는 짧게 줄여 만료를 섞는다
+      TICKETING_RESERVATION_PAYMENTTIMEOUT: ${TICKETING_PAYMENT_TIMEOUT:-10m}
+      TICKETING_SCHEDULING_EXPIRYINTERVAL: ${TICKETING_EXPIRY_INTERVAL:-60s}
     ulimits:
       nofile: { soft: 65536, hard: 65536 }
     sysctls:
@@ -117,7 +120,8 @@ services:
     image: ticket-rush/ticketing-api:local
     container_name: ticket-rush-ticketing-api
     ports:
-      - "8080:8080"
+      # 호스트 포트는 바꿀 수 있다. Windows가 8080대를 예약해 막는 경우가 있다(troubleshooting 4단계)
+      - "${TICKETING_API_PORT:-8080}:8080"
 
   mock-pg:
     <<: *app
@@ -127,8 +131,21 @@ services:
         MODULE: mock-pg
     image: ticket-rush/mock-pg:local
     container_name: ticket-rush-mock-pg
+    # 일부러 느리고, 응답이 끊기고, 웹훅을 두 번 보내는 PG. 기본값은 "가끔 문제가 생기는" 정도
+    environment:
+      <<: *app-env
+      MOCKPG_DELAYMIN: ${PG_DELAY_MIN:-50ms}
+      MOCKPG_DELAYMAX: ${PG_DELAY_MAX:-500ms}
+      # 승인은 하고 응답만 늦게(ticketing-api read-timeout 3초보다 길게) → 가맹점은 타임아웃
+      MOCKPG_TIMEOUTRATE: ${PG_TIMEOUT_RATE:-0.03}
+      MOCKPG_TIMEOUTDELAY: ${PG_TIMEOUT_DELAY:-5s}
+      MOCKPG_FAILURERATE: ${PG_FAILURE_RATE:-0.05}
+      MOCKPG_DUPLICATEWEBHOOKRATE: ${PG_DUPLICATE_WEBHOOK_RATE:-0.1}
+    # 날짜별 거래 CSV. 6단계 대사 배치가 읽는다
+    volumes:
+      - ./data/pg-files:/data/pg-files
     ports:
-      - "8081:8081"
+      - "${MOCK_PG_PORT:-8081}:8081"
 
   settlement-batch:
     <<: *app
@@ -138,8 +155,10 @@ services:
         MODULE: settlement-batch
     image: ticket-rush/settlement-batch:local
     container_name: ticket-rush-settlement-batch
+    volumes:
+      - ./data/pg-files:/data/pg-files:ro
     ports:
-      - "8082:8082"
+      - "${SETTLEMENT_BATCH_PORT:-8082}:8082"
 
   # 부하 발생기. 사용법은 load-test/README.md
   k6:

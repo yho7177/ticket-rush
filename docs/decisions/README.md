@@ -16,3 +16,8 @@
 | [0012](0012-pluggable-stock-strategies.md) | 재고 전략 5개를 설정으로 교체, 기본 conditional |
 | [0013](0013-event-status.md) | 공연 상태 OPEN/CLOSED 추가 (설계 문서와 다름, 스키마 변경 없음) |
 | [0014](0014-load-test-environment.md) | 부하 테스트 환경: compose k6, 별도 DB, G1·자원 고정, 풀 10 유지 |
+| [0015](0015-payment-flow.md) | 결제: READY 먼저, PG 호출은 트랜잭션 밖, 응답·웹훅·만료는 조건부 UPDATE로 한쪽만 |
+| [0016](0016-payment-schema-v4.md) | V4: payment.pg_tx_id NULL 허용, created_at 추가 |
+| [0017](0017-idempotency-filter.md) | 결제·환불·취소 Idempotency-Key는 필터 + Redis 24시간 (인터셉터 아님) |
+| [0018](0018-rebooking.md) | 만료·취소·환불 뒤 다시 예매 허용 (V5: 판매 중 예매만 회원당 1건) |
+| [0019](0019-pg-transaction-file.md) | mock-pg 메모리 원장 + 날짜별 거래 CSV, 취소 수수료 0 |

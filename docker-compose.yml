@@ -1,8 +1,29 @@
-# 로컬 개발용 인프라. 비밀번호는 로컬 전용 기본값이며 환경 변수로 바꿀 수 있다.
+# 로컬 개발용 전체 스택. 비밀번호는 로컬 전용 기본값이며 환경 변수로 바꿀 수 있다.
+#   전체:      docker compose up -d --build
+#   인프라만:  docker compose up -d mysql redis prometheus grafana
+#              (앱은 IntelliJ에서 실행하면 기본 local 프로필로 localhost의 MySQL/Redis에 붙는다)
+
+# 앱 3개 공통 설정. 이미지는 루트 Dockerfile 하나로 MODULE만 바꿔 만든다.
+x-app: &app
+  restart: unless-stopped
+  cpus: 1.0
+  mem_limit: 768m
+  environment:
+    SPRING_PROFILES_ACTIVE: docker
+    DB_USERNAME: ticket
+    DB_PASSWORD: ${MYSQL_PASSWORD:-ticket}
+  depends_on:
+    mysql:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
 services:
   mysql:
     image: mysql:8.4
     container_name: ticket-rush-mysql
+    cpus: 2.0
+    mem_limit: 1g
     environment:
       MYSQL_DATABASE: ticket
       MYSQL_USER: ticket
@@ -37,5 +58,64 @@ services:
       timeout: 3s
       retries: 10
 
+  # 지표 수집 대상(앱 3개)은 6일차에 prometheus.yml에 채운다
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    container_name: ticket-rush-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    container_name: ticket-rush-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+  ticketing-api:
+    <<: *app
+    build:
+      context: .
+      args:
+        MODULE: ticketing-api
+    image: ticket-rush/ticketing-api:local
+    container_name: ticket-rush-ticketing-api
+    ports:
+      - "8080:8080"
+
+  mock-pg:
+    <<: *app
+    build:
+      context: .
+      args:
+        MODULE: mock-pg
+    image: ticket-rush/mock-pg:local
+    container_name: ticket-rush-mock-pg
+    ports:
+      - "8081:8081"
+
+  settlement-batch:
+    <<: *app
+    build:
+      context: .
+      args:
+        MODULE: settlement-batch
+    image: ticket-rush/settlement-batch:local
+    container_name: ticket-rush-settlement-batch
+    ports:
+      - "8082:8082"
+
 volumes:
   mysql-data:
+  prometheus-data:
+  grafana-data:

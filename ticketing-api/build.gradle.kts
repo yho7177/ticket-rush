@@ -11,6 +11,7 @@ dependencies {
     implementation(libs.spring.boot.starter.validation)
     implementation(libs.spring.boot.starter.actuator)
     runtimeOnly(libs.micrometer.registry.prometheus)
+    runtimeOnly(libs.mysql.connector.j)
 
     testImplementation(libs.spring.boot.starter.webmvc.test)
 }

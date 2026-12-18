@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ticket?rewriteBatchedStatements=true&serverTimezone=Asia/Seoul
+    username: ${DB_USERNAME:ticket}
+    password: ${DB_PASSWORD:ticket}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}

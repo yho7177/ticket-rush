@@ -6,6 +6,7 @@ dependencies {
     implementation(project(":domain-core"))
 
     implementation(libs.spring.boot.starter.batch.jdbc)
+    implementation(libs.spring.boot.starter.webmvc)
     implementation(libs.spring.boot.starter.jdbc)
     implementation(libs.spring.boot.starter.actuator)
     implementation(libs.spring.boot.starter.flyway)

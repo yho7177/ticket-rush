@@ -4,6 +4,9 @@ server:
 spring:
   application:
     name: settlement-batch
+  profiles:
+    # IntelliJ에서 그냥 실행하면 local(인프라만 compose, 앱은 호스트). compose 안에서는 docker.
+    default: local
 
 management:
   endpoints:

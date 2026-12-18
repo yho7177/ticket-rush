@@ -1,0 +1,5 @@
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ticket?rewriteBatchedStatements=true&serverTimezone=Asia/Seoul
+    username: ${DB_USERNAME:ticket}
+    password: ${DB_PASSWORD:ticket}

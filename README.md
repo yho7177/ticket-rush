@@ -35,12 +35,12 @@ docker compose up -d --build   # MySQL, Redis, Prometheus, Grafana, 앱 3개
 |---|---|---|
 | 1 | 뼈대: 멀티모듈, Docker Compose, Flyway 스키마, 수수료 계산, 관측, CI | 완료 |
 | 2 | 예매와 동시성 | 예정 |
-| 3 | _TODO_ | 예정 |
-| 4 | _TODO_ | 예정 |
-| 5 | _TODO_ | 예정 |
-| 6 | _TODO_ | 예정 |
-| 7 | _TODO_ | 예정 |
-| 8 | _TODO_ | 예정 |
+| 3 | 부하 테스트 | 예정 |
+| 4 | 결제·만료·환불 | 예정 |
+| 5 | 데이터 생성 | 예정 |
+| 6 | 대사 | 예정 |
+| 7 | 정산 | 예정 |
+| 8 | 정리 | 예정 |
 
 ### 1단계 완료 기준
 
@@ -48,7 +48,7 @@ docker compose up -d --build   # MySQL, Redis, Prometheus, Grafana, 앱 3개
 - [x] 앱 3개 `/actuator/health` UP
 - [x] Prometheus가 앱 3개 `/actuator/prometheus` 수집, Grafana JVM 대시보드 표시
 - [x] `./gradlew build` 통과 (Testcontainers 스키마·제약 테스트 포함)
-- [ ] GitHub Actions CI 통과 (첫 push 후 확인)
+- [x] GitHub Actions CI 통과 (Testcontainers 포함)
 
 ## 문서
 

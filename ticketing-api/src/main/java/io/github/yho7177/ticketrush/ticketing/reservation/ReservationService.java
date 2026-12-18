@@ -34,10 +34,12 @@ public class ReservationService {
     private final StockStrategies strategies;
     private final TicketingProperties.Reservation config;
     private final Clock clock;
+    private final ReservationMetrics metrics;
 
     public ReservationService(EventRepository eventRepository, TicketGradeRepository gradeRepository,
                               MemberRepository memberRepository, ReservationRepository reservationRepository,
-                              StockStrategies strategies, TicketingProperties properties, Clock clock) {
+                              StockStrategies strategies, TicketingProperties properties, Clock clock,
+                              ReservationMetrics metrics) {
         this.eventRepository = eventRepository;
         this.gradeRepository = gradeRepository;
         this.memberRepository = memberRepository;
@@ -45,11 +47,23 @@ public class ReservationService {
         this.strategies = strategies;
         this.config = properties.reservation();
         this.clock = clock;
+        this.metrics = metrics;
     }
 
-    /** 설정된 전략(ticketing.stock.strategy)으로 예매한다. */
+    /** 설정된 전략(ticketing.stock.strategy)으로 예매하고, 결과를 지표로 남긴다. */
     public ReservationResult reserve(long eventId, long memberId, ReserveRequest request, String idempotencyKey) {
-        return reserve(eventId, memberId, request, idempotencyKey, strategies.configured());
+        StockDecreaseStrategy strategy = strategies.configured();
+        try {
+            ReservationResult result = reserve(eventId, memberId, request, idempotencyKey, strategy);
+            metrics.record(strategy.name(), result.replayed() ? "REPLAYED" : "CREATED");
+            return result;
+        } catch (BusinessException e) {
+            metrics.record(strategy.name(), e.errorCode().name());
+            throw e;
+        } catch (RuntimeException e) {
+            metrics.record(strategy.name(), "ERROR");
+            throw e;
+        }
     }
 
     /** 전략을 직접 고른다. 같은 테스트로 다섯 전략을 검증할 때 쓴다. */

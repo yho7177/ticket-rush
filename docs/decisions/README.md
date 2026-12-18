@@ -15,3 +15,4 @@
 | [0011](0011-two-layer-stock-defense.md) | 재고 2단 방어(Redis 선차감 + DB 마지막 방어선), 어긋나도 덜 팔리게 |
 | [0012](0012-pluggable-stock-strategies.md) | 재고 전략 5개를 설정으로 교체, 기본 conditional |
 | [0013](0013-event-status.md) | 공연 상태 OPEN/CLOSED 추가 (설계 문서와 다름, 스키마 변경 없음) |
+| [0014](0014-load-test-environment.md) | 부하 테스트 환경: compose k6, 별도 DB, G1·자원 고정, 풀 10 유지 |

@@ -2,3 +2,6 @@ build/
 .gradle/
 .idea/
 *.log
+
+# 부하 테스트 원본 결과(정리본은 docs/measurements)
+load-test/results/

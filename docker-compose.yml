@@ -2,16 +2,21 @@
 #   전체:      docker compose up -d --build
 #   인프라만:  docker compose up -d mysql redis prometheus grafana
 #              (앱은 IntelliJ에서 실행하면 기본 local 프로필로 localhost의 MySQL/Redis에 붙는다)
+#   부하 테스트: load-test/README.md (k6는 load 프로필에만 있다)
 
 # 앱 3개 공통 설정. 이미지는 루트 Dockerfile 하나로 MODULE만 바꿔 만든다.
+# GC는 명시한다. CPU 2개 미만·메모리 1.8GB 미만 컨테이너에서 JVM은 Serial GC를 고르기 때문이다.
+x-app-env: &app-env
+  SPRING_PROFILES_ACTIVE: docker
+  DB_USERNAME: ticket
+  DB_PASSWORD: ${MYSQL_PASSWORD:-ticket}
+  JAVA_TOOL_OPTIONS: -XX:+UseG1GC -XX:MaxRAMPercentage=75
+
 x-app: &app
   restart: unless-stopped
   cpus: 1.0
   mem_limit: 768m
-  environment:
-    SPRING_PROFILES_ACTIVE: docker
-    DB_USERNAME: ticket
-    DB_PASSWORD: ${MYSQL_PASSWORD:-ticket}
+  environment: *app-env
   depends_on:
     mysql:
       condition: service_healthy
@@ -62,6 +67,11 @@ services:
   prometheus:
     image: prom/prometheus:v3.17.0
     container_name: ticket-rush-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # k6가 결과를 remote write로 밀어 넣는다
+      - --web.enable-remote-write-receiver
     ports:
       - "9090:9090"
     volumes:
@@ -82,8 +92,24 @@ services:
     depends_on:
       - prometheus
 
+  # 부하 테스트 대상이라 다른 앱보다 크게 잡는다. 측정 조건: docs/measurements/stock-strategies.md
   ticketing-api:
     <<: *app
+    # 부하 측정 3차에서 4로 올려 비교했다 (TICKETING_API_CPUS)
+    cpus: ${TICKETING_API_CPUS:-2.0}
+    mem_limit: 2g
+    environment:
+      <<: *app-env
+      # 아래 네 값과 cpus는 load-test/run-strategies.ps1이 바꿔 가며 띄운다
+      TICKETING_STOCK_STRATEGY: ${STOCK_STRATEGY:-conditional}
+      DB_NAME: ${TICKETING_DB_NAME:-ticket}
+      REDIS_DATABASE: ${TICKETING_REDIS_DB:-0}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${TICKETING_DB_POOL_SIZE:-10}
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    sysctls:
+      # Tomcat accept-count가 커널 대기열 한도에 막히지 않게
+      net.core.somaxconn: 4096
     build:
       context: .
       args:
@@ -114,6 +140,23 @@ services:
     container_name: ticket-rush-settlement-batch
     ports:
       - "8082:8082"
+
+  # 부하 발생기. 사용법은 load-test/README.md
+  k6:
+    image: grafana/k6:1.8.3
+    profiles: ["load"]
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    environment:
+      BASE_URL: http://ticketing-api:8080
+      K6_PROMETHEUS_RW_SERVER_URL: http://prometheus:9090/api/v1/write
+      K6_PROMETHEUS_RW_PUSH_INTERVAL: 1s
+      K6_PROMETHEUS_RW_TREND_STATS: p(95),p(99),avg,max
+    volumes:
+      - ./load-test:/scripts
+    depends_on:
+      - ticketing-api
+      - prometheus
 
 volumes:
   mysql-data:

@@ -58,3 +58,13 @@
 ## Redisson 4에서 접속 비밀번호 설정 위치가 바뀜 (2단계)
 - **현상:** `SingleServerConfig.setPassword`·`setCredentialsResolver`가 deprecated.
 - **해결:** Redisson 4부터는 `Config.setPassword`·`setUsername`(최상위 Config)에 둔다. 접속 정보는 Spring의 `DataRedisConnectionDetails`에서 가져와 Testcontainers `@ServiceConnection`과도 같은 값을 쓴다.
+
+## 1만 명 몰림에서 전략과 상관없이 1,708건이 연결 실패 (3단계)
+- **현상:** 전략 5개 모두 회차마다 약 1,708건이 HTTP 0(연결 실패), 마지막 응답이 108초, TPS가 90 안팎으로 똑같았다.
+- **원인:** Tomcat 기본값 `max-connections` 8,192 + `accept-count` 100. 10,000 − 8,192 − 100 = 1,708건은 연결조차 받지 못하고 SYN 재전송 끝에 끊겼다. 전략이 아니라 웹 서버 연결 한도를 잰 셈이었다.
+- **해결:** `server.tomcat.max-connections: 20000`, `accept-count: 2000`, 컨테이너 `net.core.somaxconn: 4096`. 가상 스레드라 연결 수를 늘려도 스레드 비용이 작다. 다시 재니 실패 0건.
+
+## 커넥션 풀 대기 1만 건인데 풀을 늘려도 빨라지지 않음 (3단계)
+- **현상:** 풀 10에서 Hikari 대기가 9,965까지 쌓여 풀이 병목처럼 보였다. 30으로 늘려도 TPS가 그대로였고 낙관적 락은 25% 느려졌다.
+- **원인:** 앱 CPU가 이미 2코어 한도(약 200%)였다. 대기는 결과일 뿐이고, 늘어난 커넥션은 같은 등급 행 하나(hot row)의 락을 기다리는 데 쓰였다(행 락 대기 합 5~6배).
+- **해결:** 풀은 10으로 두고, 병목을 볼 때 풀 대기만이 아니라 앱·DB CPU와 `Innodb_row_lock_*`를 같이 기록하도록 측정 스크립트를 고쳤다.

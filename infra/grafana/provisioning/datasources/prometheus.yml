@@ -8,3 +8,6 @@ datasources:
     url: http://prometheus:9090
     isDefault: true
     editable: false
+    jsonData:
+      # 가장 짧은 수집 간격. $__rate_interval 계산에 쓴다
+      timeInterval: 1s

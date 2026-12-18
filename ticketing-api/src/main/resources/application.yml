@@ -1,5 +1,10 @@
 server:
   port: 8080
+  tomcat:
+    # 기본값(8,192 연결, 대기열 100)이면 판매 시작에 1만 명이 몰릴 때 나머지 연결이 거절된다.
+    # 가상 스레드라 연결 수만큼 스레드를 두는 비용은 작다
+    max-connections: 20000
+    accept-count: 2000
 
 spring:
   application:
@@ -35,3 +40,8 @@ management:
     web:
       exposure:
         include: health, info, prometheus
+  metrics:
+    distribution:
+      # p95를 Prometheus에서 histogram_quantile로 계산하려면 버킷이 필요하다
+      percentiles-histogram:
+        http.server.requests: true

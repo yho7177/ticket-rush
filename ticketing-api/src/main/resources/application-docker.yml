@@ -1,9 +1,11 @@
 spring:
   datasource:
-    url: jdbc:mysql://${DB_HOST:mysql}:${DB_PORT:3306}/ticket?rewriteBatchedStatements=true&serverTimezone=Asia/Seoul
+    url: jdbc:mysql://${DB_HOST:mysql}:${DB_PORT:3306}/${DB_NAME:ticket}?rewriteBatchedStatements=true&serverTimezone=Asia/Seoul
     username: ${DB_USERNAME:ticket}
     password: ${DB_PASSWORD:ticket}
   data:
     redis:
       host: ${REDIS_HOST:redis}
       port: ${REDIS_PORT:6379}
+      # 부하 테스트는 1번 DB를 써서 개발 데이터와 섞이지 않게 한다
+      database: ${REDIS_DATABASE:0}

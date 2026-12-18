@@ -35,7 +35,7 @@ docker compose up -d --build   # MySQL, Redis, Prometheus, Grafana, 앱 3개
 |---|---|---|
 | 1 | 뼈대: 멀티모듈, Docker Compose, Flyway 스키마, 수수료 계산, 관측, CI | 완료 |
 | 2 | 예매와 동시성: 예매 API, 재고 차감 전략 5개, 동시성·멱등 테스트 | 완료 |
-| 3 | 부하 테스트 | 예정 |
+| 3 | 부하 테스트: k6로 전략 5개 비교 ([측정](docs/measurements/stock-strategies.md)) | 완료 |
 | 4 | 결제·만료·환불 | 예정 |
 | 5 | 데이터 생성 | 예정 |
 | 6 | 대사 | 예정 |

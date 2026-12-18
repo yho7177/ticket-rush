@@ -10,6 +10,8 @@ scrape_configs:
   # 앱 3개. compose 네트워크의 서비스명:포트로 붙는다.
   # application 라벨로 Grafana 대시보드에서 앱을 고른다.
   - job_name: ticket-rush-apps
+    # 판매 시작 몰림은 수 초 만에 끝나서 1초 간격으로 긁는다
+    scrape_interval: 1s
     metrics_path: /actuator/prometheus
     static_configs:
       - targets: ["ticketing-api:8080"]

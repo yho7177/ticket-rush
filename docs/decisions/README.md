@@ -11,3 +11,4 @@
 | [0007](0007-fee-calculation.md) | 수수료는 BigDecimal로 계산, 원 미만 내림 |
 | [0008](0008-observability-provisioning.md) | 관측 설정은 파일·provisioning, 대시보드는 직접 작성 |
 | [0009](0009-ci-java-25.md) | CI는 Java 25로 gradle build |
+| [0010](0010-shared-dockerfile-profiles.md) | 공용 Dockerfile 하나, local/docker 프로필 |

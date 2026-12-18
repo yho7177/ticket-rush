@@ -1,6 +1,6 @@
 # 0011. 재고 차감은 2단 방어, 어긋나도 덜 팔리는 쪽으로만
 
-- **결정:** Redis Lua 전략은 ① Redis에서 중복 확인·재고 차감·회원 Set 추가를 한 스크립트로 하고 ② DB 조건부 UPDATE(`WHERE remaining_quantity >= ?`)와 예매 INSERT를 한 트랜잭션으로 한다. DB 제약 `UNIQUE(event_id, member_id)`, `UNIQUE(idempotency_key)`, `CHECK(remaining_quantity >= 0)`이 모든 전략의 마지막 방어선이다.
+- **결정:** Redis Lua 전략은 ① Redis에서 중복 확인·재고 차감·회원 Set 추가를 한 스크립트로 하고 ② DB 조건부 UPDATE(`WHERE remaining_quantity >= ?`)와 예매 INSERT를 한 트랜잭션으로 한다. DB 제약 `UNIQUE(event_id, member_id)`, `UNIQUE(idempotency_key)`, `CHECK(remaining_quantity >= 0)`이 모든 전략의 마지막 방어선이다. (회원 중복 제약은 4단계에서 판매 중인 예매로 좁혔다 → [0018](0018-rebooking.md))
 - **이유:** 몰리는 요청 대부분(매진·중복)을 Redis에서 DB 커넥션 없이 돌려보내고, 실제로 팔리는 요청만 DB에 닿게 한다. Redis는 빠르지만 유실·불일치가 있을 수 있어 정답은 DB가 정한다.
 - **실패 처리:** ②가 실패하면 보상 스크립트로 ①을 되돌린다. DB가 "이미 예매"라고 답하면 재고만 돌려주고 회원은 Set에 남긴다(실제로 예매했으므로). 보상까지 실패하면 Redis 재고가 DB보다 적게 남는다 → 덜 팔릴 뿐 초과 판매는 없다. 이 차이는 대사에서 맞춘다.
 - **DB 전략(비관적·낙관적·조건부·Redisson):** DB가 먼저 결정하고, 커밋 뒤 Redis 표시 재고를 줄인다. 이때 Redis가 실패해도 예매는 확정이므로 로그만 남긴다(표시 재고가 실제보다 많아 보일 수 있으나 판매는 DB가 막는다).

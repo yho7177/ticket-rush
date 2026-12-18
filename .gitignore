@@ -9,3 +9,17 @@ load-test/results/
 # mock-pg 거래 CSV (docker compose 볼륨)
 data/
 mock-pg/data/
+
+# 비밀값·로컬 환경 파일 (커밋 금지)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+.claude/settings.local.json
+
+# IDE·OS
+*.iml
+out/
+.DS_Store
+Thumbs.db

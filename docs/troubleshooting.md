@@ -1,45 +1,45 @@
 # 트러블슈팅
 
-막혔던 문제를 문제 / 원인 / 해결 순으로 짧게 남긴다.
+개발 중 실제로 막혔던 문제를 문제 · 원인 · 해결 순으로 기록한다. 괄호 안은 해당 단계다.
 
-## Java 25 toolchain에는 Gradle 9.1 이상이 필요 (1일차)
-- **문제/원인:** Gradle은 버전마다 실행·컴파일할 수 있는 Java 버전이 정해져 있고, Java 25는 9.1부터 지원한다.
+## Java 25 toolchain에는 Gradle 9.1 이상이 필요 (1단계)
+- **원인:** Gradle은 버전마다 실행·컴파일할 수 있는 Java 버전이 정해져 있고, Java 25는 9.1부터 지원한다.
 - **해결:** Wrapper를 9.9.4(작성 시점 최신)로 두고 `toolchain { languageVersion = 25 }`로 고정했다.
 
-## DB 없이 빌드 테스트 통과시키기 (1일차)
-- **문제:** DB가 없는 날에도 `@SpringBootTest`가 DataSource 생성에서 실패하면 안 된다.
+## DB 없는 환경에서도 빌드 테스트가 통과해야 함 (1단계)
+- **문제:** DB가 없는 환경에서도 `@SpringBootTest`가 DataSource 생성 단계에서 실패하면 안 된다.
 - **해결:** ticketing-api는 테스트 전용 설정에서 JDBC·JPA 자동 구성을 끄고, DB가 필요한 테스트는 `@Testcontainers(disabledWithoutDocker = true)`로 Docker가 있을 때만 실제 MySQL로 돌린다.
 
-## Windows에서 마운트한 my.cnf를 MySQL이 무시함 (2일차)
+## Windows에서 마운트한 my.cnf를 MySQL이 무시함 (1단계)
 - **문제:** compose로 띄운 MySQL이 healthy인데 `@@global.time_zone`이 `SYSTEM`(UTC)으로 남았다. charset이 utf8mb4로 보인 건 8.4 기본값이었을 뿐이다.
 - **원인:** Windows 바인드 마운트 파일은 컨테이너 안에서 777로 보인다. MySQL은 누구나 쓸 수 있는 설정 파일을 `World-writable config file ... is ignored` 경고와 함께 건너뛴다.
 - **해결:** `infra/mysql/conf.d`를 `/etc/mysql/conf-src`에 읽기 전용으로 마운트하고, entrypoint에서 `conf.d`로 복사해 644로 바꾼 뒤 원래 entrypoint를 실행한다.
 - **교훈:** healthy는 "떠 있다"일 뿐 설정이 먹었다는 뜻이 아니다. 설정값은 쿼리로 직접 확인한다.
 
-## settlement-batch의 /actuator/health가 응답하지 않음 (3일차)
+## settlement-batch의 /actuator/health가 응답하지 않음 (1단계)
 - **문제:** 8082 포트로 health를 부를 수 없고 앱이 뜨자마자 종료됐다.
 - **원인:** 의존성에 웹 서버가 없었다. actuator만으로는 HTTP 포트가 열리지 않고, 할 일이 없는 배치 앱은 바로 끝난다.
-- **해결:** `spring-boot-starter-webmvc`를 추가해 health·prometheus 엔드포인트를 연다.
+- **해결:** `spring-boot-starter-webmvc`를 추가해 health·prometheus 엔드포인트를 열었다.
 
-## ticketing-api가 MySQL에 붙지 못함 (3일차)
-- **문제/원인:** data-jpa만 있고 `mysql-connector-j`가 빠져 있어 JDBC 드라이버를 찾지 못했다.
-- **해결:** `runtimeOnly(libs.mysql.connector.j)` 추가.
+## ticketing-api가 MySQL에 붙지 못함 (1단계)
+- **원인:** data-jpa만 있고 `mysql-connector-j`가 빠져 있어 JDBC 드라이버를 찾지 못했다.
+- **해결:** `runtimeOnly(libs.mysql.connector.j)`를 추가했다.
 
-## 두 앱이 동시에 Flyway를 실행해 버전을 나눠 적용 (4일차)
-- **현상:** compose에서 두 앱이 같은 순간 떠서 settlement-batch가 V1·V3, ticketing-api가 V2를 적용했다.
+## 두 앱이 동시에 Flyway를 실행해 버전을 나눠 적용 (1단계)
+- **문제:** compose에서 두 앱이 같은 순간 떠서 settlement-batch가 V1·V3, ticketing-api가 V2를 적용했다.
 - **원인:** Flyway는 DB 잠금으로 마이그레이션을 하나씩 직렬화한다. 그래서 결과는 정확하지만(각 버전 한 번씩) 누가 무엇을 적용할지는 정해지지 않는다.
-- **판단:** 지금은 안전하다. 로그를 읽기 쉽게 하려면 한 앱만 Flyway를 켜고 다른 앱은 `spring.flyway.enabled=false`로 둔다.
+- **판단:** 결과는 안전하다. 로그를 읽기 쉽게 하려면 한 앱만 Flyway를 켜고 다른 앱은 `spring.flyway.enabled=false`로 둔다.
 
-## 상태 enum과 DB CHECK 값이 어긋날 위험 (5일차)
+## 상태 enum과 DB CHECK 값이 어긋날 위험 (1단계)
 - **문제:** 상태값이 Java enum과 Flyway SQL의 CHECK 두 곳에 있어, 한쪽만 바꾸면 런타임에 INSERT가 실패한다.
 - **해결:** `StatusEnumSchemaTest`가 마이그레이션 SQL의 CHECK 값을 읽어 enum과 순서까지 비교한다. Docker 없이 도는 단위 테스트라 빌드마다 잡힌다.
 
-## 1 CPU로 제한한 컨테이너에서 JVM이 Serial GC를 고름 (6일차)
-- **발견:** Prometheus 지표의 `jvm_gc_pause_seconds{gc="Copy"}`·`MarkSweepCompact`를 보고 앱 3개가 모두 Serial GC로 돈다는 걸 알았다.
+## 1 CPU로 제한한 컨테이너에서 JVM이 Serial GC를 고름 (1단계)
+- **문제:** Prometheus 지표의 `jvm_gc_pause_seconds{gc="Copy"}`·`MarkSweepCompact`를 보고 앱 3개가 모두 Serial GC로 돈다는 걸 알았다.
 - **원인:** JVM은 CPU 2개 미만이거나 메모리 1792MB 미만이면 "서버급 머신"이 아니라고 보고 G1 대신 Serial GC를 쓴다. `cpus: 1.0`, `mem_limit: 768m`이 여기에 걸린다.
-- **판단:** 성능 측정 전에 GC를 명시적으로 고정해야 결과를 해석할 수 있다(예: `-XX:+UseG1GC`). 측정 단계에서 결정하고 ADR로 남긴다.
+- **해결:** 성능 측정 전에 GC를 명시적으로 고정해야 결과를 해석할 수 있다. 3단계에서 모든 앱에 `-XX:+UseG1GC`를 지정했다([ADR 0014](decisions/0014-load-test-environment.md)).
 
-## Windows에서 커밋한 gradlew가 CI에서 Permission denied (6일차, 예방)
+## Windows에서 커밋한 gradlew가 CI에서 Permission denied (1단계, 예방)
 - **원인:** Windows 파일 시스템에는 실행 권한이 없어, 그대로 커밋하면 `gradlew`가 644로 올라간다.
 - **해결:** CI에 `chmod +x gradlew` 단계를 넣었고, 첫 커밋 때 `git update-index --chmod=+x gradlew`로 저장소에도 실행 권한을 기록한다.
 
@@ -56,25 +56,25 @@
 - **해결:** enum 필드에 `@JdbcTypeCode(SqlTypes.VARCHAR)`를 붙였다.
 
 ## Redisson 4에서 접속 비밀번호 설정 위치가 바뀜 (2단계)
-- **현상:** `SingleServerConfig.setPassword`·`setCredentialsResolver`가 deprecated.
-- **해결:** Redisson 4부터는 `Config.setPassword`·`setUsername`(최상위 Config)에 둔다. 접속 정보는 Spring의 `DataRedisConnectionDetails`에서 가져와 Testcontainers `@ServiceConnection`과도 같은 값을 쓴다.
+- **문제:** `SingleServerConfig.setPassword`·`setCredentialsResolver`가 deprecated 되었다.
+- **해결:** Redisson 4 방식대로 최상위 `Config.setPassword`·`setUsername`에 설정했다. 접속 정보는 Spring의 `DataRedisConnectionDetails`에서 가져와 Testcontainers `@ServiceConnection`과도 같은 값을 쓴다.
 
 ## 1만 명 몰림에서 전략과 상관없이 1,708건이 연결 실패 (3단계)
-- **현상:** 전략 5개 모두 회차마다 약 1,708건이 HTTP 0(연결 실패), 마지막 응답이 108초, TPS가 90 안팎으로 똑같았다.
+- **문제:** 전략 5개 모두 회차마다 약 1,708건이 HTTP 0(연결 실패), 마지막 응답이 108초, TPS가 90 안팎으로 똑같았다.
 - **원인:** Tomcat 기본값 `max-connections` 8,192 + `accept-count` 100. 10,000 − 8,192 − 100 = 1,708건은 연결조차 받지 못하고 SYN 재전송 끝에 끊겼다. 전략이 아니라 웹 서버 연결 한도를 잰 셈이었다.
-- **해결:** `server.tomcat.max-connections: 20000`, `accept-count: 2000`, 컨테이너 `net.core.somaxconn: 4096`. 가상 스레드라 연결 수를 늘려도 스레드 비용이 작다. 다시 재니 실패 0건.
+- **해결:** `server.tomcat.max-connections: 20000`, `accept-count: 2000`, 컨테이너 `net.core.somaxconn: 4096`으로 올렸다. 가상 스레드라 연결 수를 늘려도 스레드 비용이 작다. 다시 측정하자 실패는 0건이었다.
 
 ## 커넥션 풀 대기 1만 건인데 풀을 늘려도 빨라지지 않음 (3단계)
-- **현상:** 풀 10에서 Hikari 대기가 9,965까지 쌓여 풀이 병목처럼 보였다. 30으로 늘려도 TPS가 그대로였고 낙관적 락은 25% 느려졌다.
+- **문제:** 풀 10에서 Hikari 대기가 9,965까지 쌓여 풀이 병목처럼 보였다. 30으로 늘려도 TPS가 그대로였고 낙관적 락은 25% 느려졌다.
 - **원인:** 앱 CPU가 이미 2코어 한도(약 200%)였다. 대기는 결과일 뿐이고, 늘어난 커넥션은 같은 등급 행 하나(hot row)의 락을 기다리는 데 쓰였다(행 락 대기 합 5~6배).
 - **해결:** 풀은 10으로 두고, 병목을 볼 때 풀 대기만이 아니라 앱·DB CPU와 `Innodb_row_lock_*`를 같이 기록하도록 측정 스크립트를 고쳤다.
 
 ## mock-pg가 RestClient.Builder 빈이 없어 뜨지 않음 (4단계)
-- **현상:** 웹훅 발송 클래스에 `RestClient.Builder`를 주입받게 하자 컨텍스트 로딩 테스트가 `NoSuchBeanDefinitionException`으로 실패했다.
+- **문제:** 웹훅 발송 클래스에 `RestClient.Builder`를 주입받게 하자 컨텍스트 로딩 테스트가 `NoSuchBeanDefinitionException`으로 실패했다.
 - **원인:** Spring Boot 4는 자동 설정이 모듈로 쪼개져 있어, `spring-boot-starter-webmvc`만으로는 `RestClient.Builder` 자동 설정(restclient 모듈)이 들어오지 않는다.
-- **해결:** 빌더를 주입받지 않고 `RestClient.create()` / `RestClient.builder()`로 직접 만든다(타임아웃은 `JdkClientHttpRequestFactory`로 지정). 모듈 의존성을 늘리지 않았다.
+- **해결:** 빌더를 주입받지 않고 `RestClient.create()` / `RestClient.builder()`로 직접 만들었다(타임아웃은 `JdkClientHttpRequestFactory`로 지정). 모듈 의존성은 늘리지 않았다.
 
 ## docker compose가 8080·8081 포트를 열지 못함 (4단계)
-- **현상:** 지속 부하 스크립트가 앱을 다시 띄우자 `ports are not available: ... listen tcp 0.0.0.0:8080: bind: An attempt was made to access a socket in a way forbidden by its access permissions`. 8080을 쓰는 프로세스는 없었다.
+- **문제:** 지속 부하 스크립트가 앱을 다시 띄우자 `ports are not available: ... listen tcp 0.0.0.0:8080: bind: An attempt was made to access a socket in a way forbidden by its access permissions`. 8080을 쓰는 프로세스는 없었다.
 - **원인:** Windows(Hyper-V/WinNAT)가 TCP 8048~8147을 예약 범위로 잡았다(`netsh interface ipv4 show excludedportrange protocol=tcp`). 예약 범위는 재부팅·WinNAT 재시작 때마다 바뀐다.
-- **해결:** 호스트 포트를 환경 변수(`TICKETING_API_PORT`, `MOCK_PG_PORT`, `SETTLEMENT_BATCH_PORT`)로 바꿀 수 있게 하고 측정은 18080·18081로 했다. 기본 포트로 되돌리려면 관리자 PowerShell에서 `net stop winnat; net start winnat`.
+- **해결:** 호스트 포트를 환경 변수(`TICKETING_API_PORT`, `MOCK_PG_PORT`, `SETTLEMENT_BATCH_PORT`)로 바꿀 수 있게 하고 측정은 18080·18081로 했다. 기본 포트로 되돌리려면 관리자 PowerShell에서 `net stop winnat; net start winnat`을 실행한다.

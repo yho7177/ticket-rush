@@ -21,7 +21,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /**
- * db/migration 스크립트(V1~V5)를 실제 MySQL 8.4에 적용해 스키마와 핵심 제약을 확인한다.
+ * db/migration 스크립트(V1~V6)를 실제 MySQL 8.4에 적용해 스키마와 핵심 제약을 확인한다.
  * Docker가 없으면 건너뛴다.
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -42,9 +42,9 @@ class SchemaMigrationTest {
     }
 
     @Test
-    void 마이그레이션_5개가_모두_적용된다() {
+    void 마이그레이션_6개가_모두_적용된다() {
         assertThat(migrateResult.success).isTrue();
-        assertThat(migrateResult.migrationsExecuted).isEqualTo(5);
+        assertThat(migrateResult.migrationsExecuted).isEqualTo(6);
     }
 
     @Test
@@ -112,6 +112,28 @@ class SchemaMigrationTest {
                     "UPDATE ticket_grade SET remaining_quantity = remaining_quantity - 1 WHERE id = " + gradeId))
                     .isInstanceOf(SQLException.class)
                     .hasMessageContaining("ck_ticket_grade_remaining");
+        }
+    }
+
+    @Test
+    void 대사_결과는_거래당_한_행이고_다시_대사하면_유형까지_덮어쓴다() throws SQLException {
+        try (Connection conn = connect(); Statement st = conn.createStatement()) {
+            String upsert = "INSERT INTO reconciliation_result (settle_date, pg_tx_id, payment_id, result_type) "
+                    + "VALUES ('2026-11-30', 'pg_v6_1', 1, '%s') AS n ON DUPLICATE KEY UPDATE result_type = n.result_type";
+            st.executeUpdate(upsert.formatted("MISSING_IN_PG"));
+            st.executeUpdate(upsert.formatted("MATCHED"));
+
+            try (ResultSet rs = st.executeQuery(
+                    "SELECT COUNT(*), MAX(result_type) FROM reconciliation_result WHERE pg_tx_id = 'pg_v6_1'")) {
+                rs.next();
+                assertThat(rs.getLong(1)).isEqualTo(1);
+                assertThat(rs.getString(2)).isEqualTo("MATCHED");
+            }
+            assertThatThrownBy(() -> st.executeUpdate("INSERT INTO pg_transaction "
+                    + "(settle_date, pg_tx_id, order_id, tx_type, amount, pg_fee, tx_at) "
+                    + "VALUES ('2026-11-30', 'pg_v6_1', 1, 'REFUND', 1000, 0, NOW(6))"))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageContaining("ck_pg_transaction_tx_type");
         }
     }
 

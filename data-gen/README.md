@@ -45,3 +45,27 @@ awk -f data-gen/analyze.awk data-gen/results/experiments/baseline-500000/samples
 ```
 
 빈 DB(`ticket_exp`)에 스키마를 만들고 변형 하나만 적용한 뒤 작업을 돌린다. MySQL 전역 설정은 끝나면 되돌린다.
+
+# 대사 (6단계)
+
+`nightlySettlementJob`(PG 파일 적재 → 양방향 대사 → 판정)을 300만 건에 돌리고 정답지와 대조한다.
+결과 기록: [docs/measurements/reconciliation.md](../docs/measurements/reconciliation.md).
+
+| 파일 | 내용 |
+|---|---|
+| `run-reconciliation.ps1` | 이미지 빌드 → 대사 결과·PG 적재·야간 Job 메타 비우기 → CLI 실행 → Step 시간·지문 → 정답지 대조 → 같은 날짜 재실행 거절 → 메타 지우고 다시 돌려 지문 비교 |
+| `answer-key-table.sql` | 정답지 CSV를 넣을 `answer_key` 테이블 |
+| `reconciliation-check.sql` | 정답지와 `reconciliation_result`를 양방향으로 대조, 모두 `SAME`이면 통과 |
+| `load-experiment.sh` | `pgFileLoadStep` 속도 원인 가리기(변형: baseline chunk-5000 batch-cpu-2 redo-1g flush-relaxed) |
+
+```powershell
+.\data-gen\run-reconciliation.ps1                 # ticket_gen, 2026-11-30. 정답지 대조 + 재실행 멱등성
+.\data-gen\run-reconciliation.ps1 -Once -SkipBuild  # 한 번만
+.\data-gen\run-reconciliation.ps1 -Once -SkipBuild -ChunkSize 1000  # 청크만 바꿔 비교(ADR 0025)
+```
+
+```powershell
+# 떠 있는 서버(8082)로 실행·조회
+Invoke-RestMethod -Method Post "http://localhost:8082/api/admin/settlement-jobs?date=2026-11-30"
+Invoke-RestMethod "http://localhost:8082/api/admin/reconciliations?date=2026-11-30&type=AMOUNT_MISMATCH&size=20"
+```

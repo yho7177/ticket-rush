@@ -1,0 +1,11 @@
+# nightlySettlementJob을 명령줄로 한 번 돌리고 끝내는 프로필(6단계). 떠 있는 서버에서는 POST /api/admin/settlement-jobs.
+#   docker compose run --rm --no-deps -e DB_NAME=ticket_gen settlement-batch --spring.profiles.active=docker,nightly targetDate=2026-11-30
+# 같은 날짜가 실패했으면 재시작하고, 이미 완료됐으면 JobInstanceAlreadyCompleteException으로 0이 아닌 종료 코드를 낸다.
+# 이 실행의 판정 지표는 프로세스와 함께 사라진다. 운영자 알림은 로그(ERROR [대사 중단])와 종료 코드로 남는다.
+spring:
+  batch:
+    job:
+      enabled: true
+      name: nightlySettlementJob
+  main:
+    web-application-type: none

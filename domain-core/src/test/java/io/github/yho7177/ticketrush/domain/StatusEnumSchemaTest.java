@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
 
 import io.github.yho7177.ticketrush.domain.payment.PaymentStatus;
 import io.github.yho7177.ticketrush.domain.reservation.ReservationStatus;
+import io.github.yho7177.ticketrush.domain.settlement.PgTxType;
 import io.github.yho7177.ticketrush.domain.settlement.ReconciliationResultType;
 import io.github.yho7177.ticketrush.domain.settlement.SettlementLineType;
 import io.github.yho7177.ticketrush.domain.settlement.SettlementStatus;
@@ -30,7 +31,8 @@ class StatusEnumSchemaTest {
             "V1__create_ticketing_tables.sql,  ck_payment_status,              payment.PaymentStatus",
             "V2__create_settlement_tables.sql, ck_reconciliation_result_type,  settlement.ReconciliationResultType",
             "V2__create_settlement_tables.sql, ck_settlement_detail_line_type, settlement.SettlementLineType",
-            "V2__create_settlement_tables.sql, ck_settlement_status,           settlement.SettlementStatus"
+            "V2__create_settlement_tables.sql, ck_settlement_status,           settlement.SettlementStatus",
+            "V6__reconciliation_columns.sql,   ck_pg_transaction_tx_type,      settlement.PgTxType"
     })
     void enum_값이_CHECK_제약과_같다(String migration, String constraint, String enumName) throws Exception {
         Class<?> type = Class.forName("io.github.yho7177.ticketrush.domain." + enumName);
@@ -56,5 +58,5 @@ class StatusEnumSchemaTest {
     @SuppressWarnings("unused")
     private static final List<Class<? extends Enum<?>>> ENUMS = List.of(
             ReservationStatus.class, PaymentStatus.class, ReconciliationResultType.class,
-            SettlementLineType.class, SettlementStatus.class);
+            SettlementLineType.class, SettlementStatus.class, PgTxType.class);
 }

@@ -26,3 +26,6 @@
 | [0020](0020-data-generation-job.md) | 데이터 생성은 Spring Batch 작업, 행마다 시드를 섞은 Random, id 직접 지정, 별도 DB |
 | [0021](0021-pg-file-generator.md) | PG 거래 파일·정답지는 mock-pg가 우리 승인 결제 CSV로 생성, 불일치는 설정값 비율 |
 | [0022](0022-buffer-pool-and-generation-fk.md) | MySQL 버퍼 풀 512MB, 생성 작업의 연결에서만 FK 검사 끔(끝에 고아 행 검사) |
+| [0023](0023-reconciliation-job.md) | 대사 Job: 적재 → PG 기준 대사(거래 번호 구간 파티션) → 우리 기준 대사, 결과는 거래당 한 행 upsert(V6) |
+| [0024](0024-reconciliation-halt-and-restart.md) | 불일치 1% 초과는 정산 전에 FAILED, 재시작은 처음부터, 실행은 떠 있는 서버 + 명령줄 |
+| [0025](0025-reconciliation-chunk-5000.md) | 대사 Job 청크를 로드맵의 1,000에서 측정으로 5,000으로 바꿈(적재 −24%) |

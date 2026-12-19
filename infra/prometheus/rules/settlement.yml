@@ -1,0 +1,12 @@
+# 운영자 알림(6단계). 대사 불일치가 기준(1%)을 넘어 nightlySettlementJob이 정산 전에 멈추면 경보를 띄운다.
+# 지표는 settlement-batch 서버에서 돌린 Job만 남는다(ADR 0024). Alertmanager는 두지 않아 Prometheus Alerts 화면에서 본다.
+groups:
+  - name: settlement
+    rules:
+      - alert: ReconciliationHalted
+        expr: increase(settlement_reconciliation_halted_total[1d]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "대사 불일치가 기준을 넘어 정산이 멈췄다"
+          description: "불일치 비율 {{ with query \"settlement_reconciliation_mismatch_ratio\" }}{{ . | first | value | humanizePercentage }}{{ end }}. GET /api/admin/reconciliations?date= 로 불일치 목록을 확인하고, PG 파일을 받은 뒤 같은 날짜로 재시작한다."

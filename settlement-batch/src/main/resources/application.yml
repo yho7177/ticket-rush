@@ -28,3 +28,12 @@ generation:
   members: 1000000
   chunk-size: 2000
   export-dir: ./data/exports
+
+# nightlySettlementJob 대사(6단계). JobParameter는 targetDate 하나
+reconciliation:
+  pg-files-dir: ./data/pg-files
+  # 로드맵의 1,000에서 측정으로 5,000으로 바꿈(ADR 0025)
+  chunk-size: 5000
+  grid-size: 4
+  # 불일치 / 전체 대사 결과가 이 값을 넘으면 정산 전에 Job을 멈춘다(ADR 0024)
+  mismatch-threshold: 0.01

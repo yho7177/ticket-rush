@@ -6,3 +6,6 @@ spring:
 
 generation:
   export-dir: /data/exports
+
+reconciliation:
+  pg-files-dir: /data/pg-files

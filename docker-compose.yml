@@ -141,9 +141,10 @@ services:
       MOCKPG_TIMEOUTDELAY: ${PG_TIMEOUT_DELAY:-5s}
       MOCKPG_FAILURERATE: ${PG_FAILURE_RATE:-0.05}
       MOCKPG_DUPLICATEWEBHOOKRATE: ${PG_DUPLICATE_WEBHOOK_RATE:-0.1}
-    # 날짜별 거래 CSV. 6단계 대사 배치가 읽는다
+    # 날짜별 거래 CSV. 6단계 대사 배치가 읽는다. exports는 PG 파일 생성기(5단계)의 입력
     volumes:
       - ./data/pg-files:/data/pg-files
+      - ./data/exports:/data/exports:ro
     ports:
       - "${MOCK_PG_PORT:-8081}:8081"
 
@@ -155,8 +156,14 @@ services:
         MODULE: settlement-batch
     image: ticket-rush/settlement-batch:local
     container_name: ticket-rush-settlement-batch
+    environment:
+      <<: *app-env
+      # 데이터 생성·정산 측정은 별도 DB(ticket_gen)를 쓴다 (data-gen/README.md)
+      DB_NAME: ${SETTLEMENT_DB_NAME:-ticket}
     volumes:
       - ./data/pg-files:/data/pg-files:ro
+      # dataGenerationJob이 승인 결제 CSV를 남긴다
+      - ./data/exports:/data/exports
     ports:
       - "${SETTLEMENT_BATCH_PORT:-8082}:8082"
 

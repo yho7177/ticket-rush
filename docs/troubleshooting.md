@@ -78,3 +78,15 @@
 - **문제:** 지속 부하 스크립트가 앱을 다시 띄우자 `ports are not available: ... listen tcp 0.0.0.0:8080: bind: An attempt was made to access a socket in a way forbidden by its access permissions`. 8080을 쓰는 프로세스는 없었다.
 - **원인:** Windows(Hyper-V/WinNAT)가 TCP 8048~8147을 예약 범위로 잡았다(`netsh interface ipv4 show excludedportrange protocol=tcp`). 예약 범위는 재부팅·WinNAT 재시작 때마다 바뀐다.
 - **해결:** 호스트 포트를 환경 변수(`TICKETING_API_PORT`, `MOCK_PG_PORT`, `SETTLEMENT_BATCH_PORT`)로 바꿀 수 있게 하고 측정은 18080·18081로 했다. 기본 포트로 되돌리려면 관리자 PowerShell에서 `net stop winnat; net start winnat`을 실행한다.
+
+## 300만 건 생성에서 reservation INSERT가 3,200 → 900건/초로 떨어짐 (5단계)
+- **문제:** 같은 다중 행 INSERT인데 member는 초당 11만 건, payment는 9천 건, reservation만 초당 3,200건에서 시작해 300만 건 끝에는 760건까지 떨어졌다(39분). 배치 CPU는 1%, 커밋은 수천 번인데 로그 fsync는 251만 번이었다.
+- **가린 방법:** 50만 건에서 한 번에 한 가지만 바꿔 3번씩 쟀다([측정](measurements/data-generation.md)). UNIQUE 검사 끔·리두 1GB는 그대로, 플러시 완화는 1.2배, **회원 FK 하나만 빼면 5.8배**, 버퍼 풀 512MB는 5.4배였다.
+- **원인:** 예매마다 FK 검사가 회원 100만 명 중 아무나의 PK 페이지를 읽는다. member PK(83MB)가 128MB 버퍼 풀의 대부분을 차지하고, 무작위로 끼워 넣는 reservation 보조 인덱스 5개가 남은 자리를 다투다 페이지마다 동기 디스크 읽기가 났다. MySQL 8.4는 change buffer가 기본으로 꺼져 있어(`innodb_change_buffering=none`) UNIQUE가 아닌 인덱스도 읽어야 한다. fsync는 원인이 아니라 페이지를 내보낼 때 따라 나온 결과였다.
+- **해결:** 버퍼 풀을 512MB로 올리고, 생성 작업의 연결에서만 FK 검사를 끈 뒤 작업 끝에 고아 행 검사 Step을 넣었다([ADR 0022](decisions/0022-buffer-pool-and-generation-fk.md)). 300만 건 작업이 45분 39초에서 7분 안팎으로 줄었다.
+- **교훈:** 카운터 하나(fsync 251만)만 보고 리두 설정을 고쳤다면 효과가 없었다. 한 가지씩 바꿔 가려야 원인과 결과가 갈린다.
+
+## 테스트에서 FK 검사가 연결 하나만 다시 켜짐 (5단계)
+- **문제:** FK 검사를 끈 연결(`connection-init-sql`)로 고아 행을 일부러 넣는 테스트가 FK 위반으로 실패했다.
+- **원인:** 테스트의 TRUNCATE 도우미가 끝에 `SET FOREIGN_KEY_CHECKS = 1`을 실행했다. 세션 변수라 풀로 돌아간 그 연결만 켜진 채 남고, 다음에 그 연결을 받은 쿼리만 FK 검사를 했다.
+- **해결:** 도우미에서 되돌리는 줄을 뺐다. 세션 변수는 풀 전체가 같은 값을 갖게 `connection-init-sql`로만 바꾼다.

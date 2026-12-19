@@ -1,0 +1,13 @@
+# dataGenerationJob 전용 프로필(5단계). 이 프로필로 띄운 프로세스는 작업 하나만 돌고 끝난다.
+# 작업의 연결에서만 FK 검사를 끈다: 예매마다 회원 PK를 조회하는 FK 검사가 INSERT를 6배 느리게 했다(ADR 0022).
+# 대신 작업 마지막의 orphanCheckStep이 고아 행이 없는지 확인하고, 있으면 작업을 실패시킨다.
+spring:
+  datasource:
+    hikari:
+      connection-init-sql: SET foreign_key_checks = 0
+  batch:
+    job:
+      enabled: true
+      name: dataGenerationJob
+  main:
+    web-application-type: none

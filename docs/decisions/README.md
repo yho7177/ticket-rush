@@ -23,3 +23,6 @@
 | [0017](0017-idempotency-filter.md) | 결제·환불·취소 Idempotency-Key는 필터 + Redis 24시간 (인터셉터 아님) |
 | [0018](0018-rebooking.md) | 만료·취소·환불 뒤 다시 예매 허용 (V5: 판매 중 예매만 회원당 1건) |
 | [0019](0019-pg-transaction-file.md) | mock-pg 메모리 원장 + 날짜별 거래 CSV, 취소 수수료 0 |
+| [0020](0020-data-generation-job.md) | 데이터 생성은 Spring Batch 작업, 행마다 시드를 섞은 Random, id 직접 지정, 별도 DB |
+| [0021](0021-pg-file-generator.md) | PG 거래 파일·정답지는 mock-pg가 우리 승인 결제 CSV로 생성, 불일치는 설정값 비율 |
+| [0022](0022-buffer-pool-and-generation-fk.md) | MySQL 버퍼 풀 512MB, 생성 작업의 연결에서만 FK 검사 끔(끝에 고아 행 검사) |

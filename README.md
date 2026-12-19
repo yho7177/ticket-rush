@@ -10,6 +10,7 @@
 | 재고 차감 전략 5개 비교 | 1만 명 × 재고 1,000장, 전략·조건별 30회 측정에서 초과 판매·중복 예매 0건. 앱 2코어에서는 전략 차이가 거의 없고(앱 CPU가 상한), 앱 4코어에서 병목이 MySQL로 옮겨가자 Redis Lua가 1,032 TPS로 조건부 UPDATE(747)보다 38% 빨랐다 | [측정](docs/measurements/stock-strategies.md), [ADR 0011](docs/decisions/0011-two-layer-stock-defense.md) |
 | 결제·환불·만료 정합성 | 거절 5%·응답 타임아웃 3%·웹훅 중복 10%인 가짜 PG를 상대로 10분 지속 부하(9,000명). DB 재고·Redis 재고·예매·결제·환불·PG 거래 파일 검증 14개 모두 일치 | [측정](docs/measurements/payment-sustained.md), [ADR 0015](docs/decisions/0015-payment-flow.md) |
 | 중복 요청 | 응답과 웹훅이 함께 와도 조건부 UPDATE로 한 번만 반영(웹훅 3,687건 무시), 같은 Idempotency-Key 동시 요청은 PG를 한 번만 호출 | [ADR 0017](docs/decisions/0017-idempotency-filter.md) |
+| 정산용 데이터 300만 건 | 하루치(회원 100만, 예매·결제 300만, 환불 3%)와 불일치를 섞은 PG 거래 파일을 Spring Batch로 생성. 같은 시드 2회 결과가 행 체크섬·파일 해시까지 같다. 45분 걸리던 생성을 한 가지씩 바꿔 원인(회원 FK 조회 + 보조 인덱스가 128MB 버퍼 풀을 두고 다툼)을 가려 7분 안팎으로 줄였다 | [측정](docs/measurements/data-generation.md), [ADR 0022](docs/decisions/0022-buffer-pool-and-generation-fk.md) |
 
 ## 설계 요약
 
@@ -24,8 +25,8 @@
 |---|---|---|
 | `domain-core` | 공통 도메인(상태 enum, 수수료 계산)과 Flyway 마이그레이션 | — |
 | `ticketing-api` | 공연·예매·결제·환불 API, 재고 차감 전략 5개, 만료·결제 복구 스케줄러 | 8080 |
-| `mock-pg` | 가짜 PG (승인·조회·취소, 지연·타임아웃·중복 웹훅 주입, 날짜별 거래 CSV) | 8081 |
-| `settlement-batch` | PG 대사와 기획사 일 정산 배치 (Spring Batch) | 8082 |
+| `mock-pg` | 가짜 PG (승인·조회·취소, 지연·타임아웃·중복 웹훅 주입, 날짜별 거래 CSV, 불일치를 섞은 PG 파일·정답지 생성) | 8081 |
+| `settlement-batch` | 데이터 생성(`dataGenerationJob`), PG 대사와 기획사 일 정산 배치 (Spring Batch) | 8082 |
 
 기술: Spring Boot 4.1, Java 25(가상 스레드), MySQL 8.4, Redis 7(Lua, Redisson), Flyway, Testcontainers, k6, Prometheus, Grafana, GitHub Actions.
 
@@ -47,7 +48,7 @@ IntelliJ에서 앱을 실행할 때는 인프라만 띄운다: `docker compose u
 | http://localhost:9090 | Prometheus |
 | http://localhost:3000 | Grafana (admin / admin, 대시보드 `ticket-rush JVM`) |
 
-부하 테스트 실행 방법은 [load-test/README.md](load-test/README.md)에 있다.
+부하 테스트 실행 방법은 [load-test/README.md](load-test/README.md)에 있다. 데이터 생성은 [data-gen/README.md](data-gen/README.md).
 
 ## 진행
 
@@ -57,7 +58,7 @@ IntelliJ에서 앱을 실행할 때는 인프라만 띄운다: `docker compose u
 | 2 | 예매와 동시성: 예매 API, 재고 차감 전략 5개, 동시성·멱등 테스트 | 완료 |
 | 3 | 부하 테스트: k6로 전략 5개 비교 ([측정](docs/measurements/stock-strategies.md)) | 완료 |
 | 4 | 결제·만료·환불: mock-pg(지연·타임아웃·중복 웹훅), 결제·환불·취소 API, 만료·결제 복구 스케줄러, 경합 테스트, 10분 지속 부하 ([측정](docs/measurements/payment-sustained.md)) | 완료 |
-| 5 | 데이터 생성 | 예정 |
+| 5 | 데이터 생성: `dataGenerationJob` 300만 건, PG 거래 파일·정답지 생성기, 같은 시드 재현성 검사, INSERT 병목 원인 가리기 ([측정](docs/measurements/data-generation.md)) | 완료 |
 | 6 | 대사 | 예정 |
 | 7 | 정산 | 예정 |
 | 8 | 정리 | 예정 |
@@ -74,5 +75,6 @@ IntelliJ에서 앱을 실행할 때는 인프라만 띄운다: `docker compose u
 
 - [설계 결정 기록 (ADR)](docs/decisions/README.md): 무엇을 왜 그렇게 정했는지
 - [트러블슈팅](docs/troubleshooting.md): 실제로 막혔던 문제와 원인·해결
-- 측정: [재고 차감 전략 5개](docs/measurements/stock-strategies.md), [결제·환불·만료 지속 부하](docs/measurements/payment-sustained.md)
+- 측정: [재고 차감 전략 5개](docs/measurements/stock-strategies.md), [결제·환불·만료 지속 부하](docs/measurements/payment-sustained.md), [데이터 생성 300만 건](docs/measurements/data-generation.md)
+- [PG 거래 파일·정답지 형식](docs/pg-file-format.md)
 - 글: [선착순 재고 차감 전략 5가지 비교](docs/blog/stock-strategies-draft.md)

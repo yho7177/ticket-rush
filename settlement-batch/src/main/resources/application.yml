@@ -8,6 +8,9 @@ spring:
     jdbc:
       # 메타 테이블은 Flyway V3가 만든다
       initialize-schema: never
+    job:
+      # 떠 있는 서버가 시작할 때 작업을 돌리지 않게 한다. 작업은 명령줄로 켠다(data-gen/README.md)
+      enabled: false
   profiles:
     # IntelliJ에서 그냥 실행하면 local(인프라만 compose, 앱은 호스트). compose 안에서는 docker.
     default: local
@@ -17,3 +20,11 @@ management:
     web:
       exposure:
         include: health, info, prometheus
+
+# dataGenerationJob(5단계). 날짜·시드·건수는 JobParameter, 나머지 규모는 여기서 정한다
+generation:
+  organizers: 1000
+  events: 10000
+  members: 1000000
+  chunk-size: 2000
+  export-dir: ./data/exports

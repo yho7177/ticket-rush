@@ -27,3 +27,11 @@ mockpg:
   webhook-delay: 200ms
   fee-rate: 0.025
   files-dir: ./data/pg-files
+  # PG 거래 파일 생성기(5단계): POST /admin/pg-files?date=&seed=
+  # 비율은 그날 우리 쪽 승인 결제 건수 대비. 형식: docs/pg-file-format.md
+  generator:
+    exports-dir: ./data/exports
+    amount-mismatch-rate: 0.0005
+    missing-in-pg-rate: 0.0003
+    missing-in-ours-rate: 0.0002
+    status-mismatch-rate: 0.0001

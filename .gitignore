@@ -23,3 +23,6 @@ mock-pg/data/
 out/
 .DS_Store
 Thumbs.db
+
+# 데이터 생성 측정 원본 결과(정리본은 docs/measurements)
+data-gen/results/

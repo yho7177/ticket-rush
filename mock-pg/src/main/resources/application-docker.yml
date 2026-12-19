@@ -1,3 +1,5 @@
 mockpg:
   webhook-url: http://ticketing-api:8080/api/pg/webhooks
   files-dir: /data/pg-files
+  generator:
+    exports-dir: /data/exports

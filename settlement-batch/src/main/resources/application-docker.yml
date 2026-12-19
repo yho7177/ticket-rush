@@ -1,5 +1,8 @@
 spring:
   datasource:
-    url: jdbc:mysql://${DB_HOST:mysql}:${DB_PORT:3306}/ticket?rewriteBatchedStatements=true&serverTimezone=Asia/Seoul
+    url: jdbc:mysql://${DB_HOST:mysql}:${DB_PORT:3306}/${DB_NAME:ticket}?rewriteBatchedStatements=true&serverTimezone=Asia/Seoul
     username: ${DB_USERNAME:ticket}
     password: ${DB_PASSWORD:ticket}
+
+generation:
+  export-dir: /data/exports

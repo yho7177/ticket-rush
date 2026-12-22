@@ -29,3 +29,8 @@
 | [0023](0023-reconciliation-job.md) | 대사 Job: 적재 → PG 기준 대사(거래 번호 구간 파티션) → 우리 기준 대사, 결과는 거래당 한 행 upsert(V6) |
 | [0024](0024-reconciliation-halt-and-restart.md) | 불일치 1% 초과는 정산 전에 FAILED, 재시작은 처음부터, 실행은 떠 있는 서버 + 명령줄 |
 | [0025](0025-reconciliation-chunk-5000.md) | 대사 Job 청크를 로드맵의 1,000에서 측정으로 5,000으로 바꿈(적재 −24%) |
+| [0026](0026-sale-and-refund-lines.md) | 같은 날 환불돼도 SALE·REFUND 두 줄, 환불 줄은 SALE 줄을 그대로 뒤집음 |
+| [0027](0027-refund-needs-both-sides.md) | 환불 차감은 우리 환불 기록과 PG 취소 줄이 둘 다 있을 때만 |
+| [0028](0028-negative-payout.md) | 음수 지급액은 그대로 저장, 이월은 8단계 |
+| [0029](0029-settlement-restart-resume.md) | 정산 Step 재시작은 커밋된 청크 다음부터 이어 하기(대사 Step과 다름) |
+| [0030](0030-settlement-detail-key.md) | settlement_detail PK를 (pg_tx_id, line_type)으로(V7), 파티션 재실행 데드락 방지 |

@@ -105,3 +105,12 @@
 - **문제:** 청크 1,000으로 잰 대사 Job이 12:39·13:14에는 443~493초, 13:36에는 132초였다. 코드·설정·데이터는 같다. 앞의 값으로 청크 5,000(115초)과 비교하면 4배 개선처럼 보였다.
 - **원인:** 처음 측정 때 COMMIT 한 번이 평균 32.6ms로 디스크 쓰기 자체가 느렸다. 직전 실험들로 수십 GB를 써 SSD 쓰기 캐시가 바닥났던 것으로 보지만 확인은 못 했다.
 - **해결:** 비교는 같은 시간대에 두 값을 번갈아 여러 번 재고 중앙값만 쓴다(1,000 vs 5,000 7회 → 적재 −24%). 따로 잰 값끼리는 비교하지 않는다([측정](measurements/reconciliation.md)).
+
+## settlement_detail도 재실행에서 데드락이 나는 구조였음 (7단계, 예방)
+- **문제:** V2의 `settlement_detail`은 AUTO_INCREMENT PK에 `UNIQUE(payment_id, line_type)`이 따로 있어, 6단계에서 데드락을 낸 `reconciliation_result`와 구조가 같았다. 파티션 8개가 1,000행씩 160청크를 동시에 upsert하게 해 보니 첫 실행은 0건, 재실행은 133건이 데드락이었다.
+- **해결:** Step을 만들기 전에 V7에서 PK를 `(pg_tx_id, line_type)`으로 바꿨다. 같은 실험에서 두 번 다 0건이다([ADR 0030](decisions/0030-settlement-detail-key.md)).
+
+## @SpringBatchTest가 테스트 도우미 메서드를 마음대로 부름 (7단계)
+- **문제:** 테스트 클래스에 `StepExecution step(JobExecution, String)` 도우미를 두자 모든 테스트가 시작 전에 `StepScopeTestExecutionListener`의 `IllegalArgumentException`으로 실패했다.
+- **원인:** `@SpringBatchTest`가 켜는 리스너는 `StepExecution`·`JobExecution`을 돌려주는 메서드를 찾아 테스트마다 호출하고, 그 결과를 스코프로 쓴다. 이름과 상관없이 반환 타입으로 고른다.
+- **해결:** Job을 돌리는 도우미가 `JobExecution` 대신 `Collection<StepExecution>`을 돌려주게 했다.

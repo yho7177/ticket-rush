@@ -108,6 +108,7 @@ class NightlySettlementJobTest {
         jobRepositoryTestUtils.removeJobExecutions();
         jdbc.execute("TRUNCATE TABLE reconciliation_result");
         jdbc.execute("TRUNCATE TABLE pg_transaction");
+        jdbc.execute("TRUNCATE TABLE settlement_detail");
         if (jdbc.queryForObject("SELECT COUNT(*) FROM payment", Long.class) == 0) {
             seedPayments();
         }
@@ -120,7 +121,7 @@ class NightlySettlementJobTest {
 
         assertThat(execution.getStatus()).isEqualTo(BatchStatus.COMPLETED);
         assertThat(stepNames(execution)).contains("pgFileLoadStep", "pgSideReconcileStep", "ourSideReconcileStep",
-                "settlementStep");
+                "saleDetailStep");
         // 파티션 3개가 PG 승인 줄 1,001개를 나눠 읽었다
         List<StepExecution> partitions = execution.getStepExecutions().stream()
                 .filter(s -> s.getStepName().startsWith("pgSideReconcileWorker:")).toList();
@@ -176,7 +177,7 @@ class NightlySettlementJobTest {
 
         assertThat(halted.getStatus()).isEqualTo(BatchStatus.FAILED);
         assertThat(halted.getExitStatus().getExitCode()).isEqualTo(ExitStatus.FAILED.getExitCode());
-        assertThat(stepNames(halted)).contains("ourSideReconcileStep").doesNotContain("settlementStep");
+        assertThat(stepNames(halted)).contains("ourSideReconcileStep").doesNotContain("saleDetailStep");
         assertThat(counts().get(ReconciliationResultType.MISSING_IN_PG)).isEqualTo(21);
         assertThat(halted.getExecutionContext().getString(ReconciliationDecider.CONTEXT_KEY))
                 .contains("decision=HALT", "mismatchRatio=0.027944");
@@ -190,7 +191,7 @@ class NightlySettlementJobTest {
         assertThat(restarted.getJobInstance().getInstanceId()).isEqualTo(halted.getJobInstance().getInstanceId());
         assertThat(restarted.getId()).isNotEqualTo(halted.getId());
         // 세 Step은 완료됐어도 다시 돌았다(allowStartIfComplete). 파티션은 이번 실행 이름으로 새로 나뉘었다
-        assertThat(stepNames(restarted)).contains("pgFileLoadStep", "settlementStep")
+        assertThat(stepNames(restarted)).contains("pgFileLoadStep", "saleDetailStep")
                 .anyMatch(n -> n.startsWith("pgSideReconcileWorker:e" + restarted.getId() + "-"));
         // MISSING_IN_PG였던 20건이 MATCHED로 덮어써져 남은 행이 없다
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM reconciliation_result WHERE settle_date = ?", Long.class, D))

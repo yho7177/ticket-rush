@@ -21,7 +21,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /**
- * db/migration 스크립트(V1~V6)를 실제 MySQL 8.4에 적용해 스키마와 핵심 제약을 확인한다.
+ * db/migration 스크립트(V1~V7)를 실제 MySQL 8.4에 적용해 스키마와 핵심 제약을 확인한다.
  * Docker가 없으면 건너뛴다.
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -42,16 +42,16 @@ class SchemaMigrationTest {
     }
 
     @Test
-    void 마이그레이션_6개가_모두_적용된다() {
+    void 마이그레이션_7개가_모두_적용된다() {
         assertThat(migrateResult.success).isTrue();
-        assertThat(migrateResult.migrationsExecuted).isEqualTo(6);
+        assertThat(migrateResult.migrationsExecuted).isEqualTo(7);
     }
 
     @Test
-    void 예매_정산_테이블_11개가_생긴다() throws SQLException {
+    void 예매_정산_테이블_12개가_생긴다() throws SQLException {
         assertThat(tableNames()).contains(
                 "member", "organizer", "event", "ticket_grade", "reservation", "payment", "refund",
-                "pg_transaction", "reconciliation_result", "settlement_detail", "settlement");
+                "pg_transaction", "reconciliation_result", "settlement_detail", "settlement", "batch_skip_log");
     }
 
     @Test

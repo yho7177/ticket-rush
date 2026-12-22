@@ -1,0 +1,133 @@
+package io.github.yho7177.ticketrush.settlement.settle;
+
+import java.time.LocalDate;
+import java.util.Map;
+
+import javax.sql.DataSource;
+
+import org.springframework.batch.core.configuration.annotation.StepScope;
+import org.springframework.batch.core.repository.JobRepository;
+import org.springframework.batch.core.step.Step;
+import org.springframework.batch.core.step.builder.StepBuilder;
+import org.springframework.batch.infrastructure.item.ItemProcessor;
+import org.springframework.batch.infrastructure.item.database.JdbcBatchItemWriter;
+import org.springframework.batch.infrastructure.item.database.JdbcPagingItemReader;
+import org.springframework.batch.infrastructure.item.database.Order;
+import org.springframework.batch.infrastructure.item.database.builder.JdbcBatchItemWriterBuilder;
+import org.springframework.batch.infrastructure.item.database.builder.JdbcPagingItemReaderBuilder;
+import org.springframework.batch.infrastructure.item.database.support.MySqlPagingQueryProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.transaction.PlatformTransactionManager;
+
+/**
+ * nightlySettlementJob의 정산 Step(7단계). 대사 판정을 통과한 날짜만 온다.
+ * <p>
+ * 대사 Step과 달리 재시작하면 커밋된 청크 다음부터 이어 한다: Reader가 읽은 위치를 저장하고,
+ * 끝난 Step은 다시 돌지 않는다(ADR 0029).
+ */
+@Configuration
+public class SettlementStepConfig {
+
+    private final JobRepository jobRepository;
+    private final PlatformTransactionManager transactionManager;
+    private final DataSource dataSource;
+    private final SettlementProperties properties;
+
+    public SettlementStepConfig(JobRepository jobRepository, PlatformTransactionManager transactionManager,
+                                DataSource dataSource, SettlementProperties properties) {
+        this.jobRepository = jobRepository;
+        this.transactionManager = transactionManager;
+        this.dataSource = dataSource;
+        this.properties = properties;
+    }
+
+    // ---------------------------------------------------------------- saleDetailStep
+
+    /** 대사 결과가 MATCHED인 거래마다 SALE 줄 하나 */
+    @Bean
+    Step saleDetailStep(JdbcPagingItemReader<SaleRow> saleReader, ItemProcessor<SaleRow, SettlementLine> saleProcessor,
+                        JdbcBatchItemWriter<SettlementLine> settlementLineWriter) {
+        return new StepBuilder("saleDetailStep", jobRepository)
+                .<SaleRow, SettlementLine>chunk(properties.chunkSize())
+                .reader(saleReader)
+                .processor(saleProcessor)
+                .writer(settlementLineWriter)
+                .transactionManager(transactionManager)
+                .build();
+    }
+
+    /**
+     * 거래 번호 키셋 페이지: 다음 페이지는 {@code pg_tx_id > 마지막으로 읽은 값}부터 읽는다.
+     * STRAIGHT_JOIN은 reconciliation_result부터 읽게 고정한다. 작은 organizer부터 읽는 계획이 되면
+     * 페이지마다 그날 거래 전체를 정렬한다.
+     */
+    @Bean
+    @StepScope
+    JdbcPagingItemReader<SaleRow> saleReader(@Value("#{jobParameters['targetDate']}") String targetDate) throws Exception {
+        MySqlPagingQueryProvider query = new MySqlPagingQueryProvider();
+        query.setSelectClause("""
+                STRAIGHT_JOIN r.pg_tx_id, r.payment_id, e.organizer_id, p.amount, o.platform_fee_rate, t.pg_fee""");
+        query.setFromClause("""
+                reconciliation_result r
+                JOIN pg_transaction t
+                  ON t.settle_date = r.settle_date AND t.pg_tx_id = r.pg_tx_id AND t.tx_type = 'APPROVE'
+                JOIN payment p ON p.id = r.payment_id
+                JOIN reservation v ON v.id = p.reservation_id
+                JOIN event e ON e.id = v.event_id
+                JOIN organizer o ON o.id = e.organizer_id""");
+        query.setWhereClause("r.settle_date = :date AND r.result_type = 'MATCHED'");
+        query.setSortKeys(Map.of("r.pg_tx_id", Order.ASCENDING));
+        return new JdbcPagingItemReaderBuilder<SaleRow>()
+                .name("saleReader")
+                .dataSource(dataSource)
+                .queryProvider(query)
+                .parameterValues(Map.of("date", LocalDate.parse(targetDate)))
+                .pageSize(properties.chunkSize())
+                .rowMapper((rs, i) -> new SaleRow(rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getLong(4),
+                        rs.getBigDecimal(5), rs.getLong(6)))
+                .build();
+    }
+
+    @Bean
+    @StepScope
+    ItemProcessor<SaleRow, SettlementLine> saleProcessor(@Value("#{jobParameters['targetDate']}") String targetDate) {
+        LocalDate date = LocalDate.parse(targetDate);
+        return row -> SettlementLine.sale(row, date);
+    }
+
+    /**
+     * 거래·종류당 한 줄(PK (pg_tx_id, line_type)). 같은 날짜를 다시 돌리면 덮어쓰고,
+     * 다른 날짜에 이미 정산된 줄은 건드리지 않는다(ADR 0030).
+     */
+    @Bean
+    JdbcBatchItemWriter<SettlementLine> settlementLineWriter() {
+        return new JdbcBatchItemWriterBuilder<SettlementLine>()
+                .dataSource(dataSource)
+                .sql("""
+                        INSERT INTO settlement_detail (settle_date, pg_tx_id, organizer_id, payment_id, line_type,
+                                                       gross_amount, platform_fee, pg_fee, net_amount)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) AS n
+                        ON DUPLICATE KEY UPDATE
+                            organizer_id = IF(settlement_detail.settle_date = n.settle_date, n.organizer_id, settlement_detail.organizer_id),
+                            payment_id   = IF(settlement_detail.settle_date = n.settle_date, n.payment_id, settlement_detail.payment_id),
+                            gross_amount = IF(settlement_detail.settle_date = n.settle_date, n.gross_amount, settlement_detail.gross_amount),
+                            platform_fee = IF(settlement_detail.settle_date = n.settle_date, n.platform_fee, settlement_detail.platform_fee),
+                            pg_fee       = IF(settlement_detail.settle_date = n.settle_date, n.pg_fee, settlement_detail.pg_fee),
+                            net_amount   = IF(settlement_detail.settle_date = n.settle_date, n.net_amount, settlement_detail.net_amount)""")
+                .itemPreparedStatementSetter((line, ps) -> {
+                    ps.setObject(1, line.settleDate());
+                    ps.setString(2, line.pgTxId());
+                    ps.setLong(3, line.organizerId());
+                    ps.setLong(4, line.paymentId());
+                    ps.setString(5, line.type().name());
+                    ps.setLong(6, line.gross());
+                    ps.setLong(7, line.platformFee());
+                    ps.setLong(8, line.pgFee());
+                    ps.setLong(9, line.net());
+                })
+                .assertUpdates(false)
+                .build();
+    }
+}

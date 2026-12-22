@@ -14,7 +14,6 @@ import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
-import io.github.yho7177.ticketrush.domain.settlement.ReconciliationResultType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.batch.core.configuration.annotation.StepScope;
@@ -36,7 +35,6 @@ import org.springframework.batch.infrastructure.item.database.builder.JdbcCursor
 import org.springframework.batch.infrastructure.item.file.FlatFileItemReader;
 import org.springframework.batch.infrastructure.item.file.FlatFileParseException;
 import org.springframework.batch.infrastructure.item.file.builder.FlatFileItemReaderBuilder;
-import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -46,15 +44,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 
 /**
- * 야간 정산 작업의 앞부분: PG 파일 적재 → 양방향 대사 → 판정(6단계). 정산 계산은 7단계에서 settlementStep을 채운다.
+ * 야간 정산 작업의 앞부분: PG 파일 적재 → 양방향 대사 → 판정(6단계). 정산 Step은 SettlementStepConfig에 있다(7단계).
  * <pre>
  * JobParameter: targetDate=2026-11-30 (이것 하나. 같은 날짜 = 같은 JobInstance)
  *
  * pgFileLoadStep ─▶ pgSideReconcileStep(파티션 N개) ─▶ ourSideReconcileStep ─▶ 판정 Decider
- *                                                                              ├─ CONTINUE ─▶ settlementStep
+ *                                                                              ├─ CONTINUE ─▶ saleDetailStep
  *                                                                              └─ HALT(불일치 > 1%) ─▶ Job FAILED
  * </pre>
- * 세 Step은 모두 다시 실행해도 결과가 같다(멱등). 적재는 {@code ON DUPLICATE KEY UPDATE}, 대사 결과는
+ * 적재·대사 세 Step은 모두 다시 실행해도 결과가 같다(멱등). 적재는 {@code ON DUPLICATE KEY UPDATE}, 대사 결과는
  * UNIQUE(settle_date, pg_tx_id) upsert라서, 멈춘 Job을 재시작하면 처음부터 다시 해도 건수가 늘지 않는다.
  * 그래서 세 Step 모두 {@code allowStartIfComplete(true)}로 두고, Reader는 재시작 위치를 저장하지 않는다(saveState=false):
  * 재시작은 보통 PG가 파일을 다시 보낸 뒤라, 이전 파일 기준 위치에서 이어 읽으면 안 된다(ADR 0024).
@@ -82,7 +80,7 @@ public class NightlySettlementJobConfig {
 
     @Bean
     Job nightlySettlementJob(Step pgFileLoadStep, Step pgSideReconcileStep, Step ourSideReconcileStep,
-                             ReconciliationDecider reconciliationDecider) {
+                             ReconciliationDecider reconciliationDecider, Step saleDetailStep) {
         return new JobBuilder(JOB_NAME, jobRepository)
                 .validator(NightlySettlementJobConfig::validate)
                 .start(pgFileLoadStep)
@@ -91,7 +89,7 @@ public class NightlySettlementJobConfig {
                 .next(reconciliationDecider)
                     .on(ReconciliationDecider.HALT.getName()).fail()
                 .from(reconciliationDecider)
-                    .on("*").to(settlementStep())
+                    .on("*").to(saleDetailStep)
                 .end()
                 .build();
     }
@@ -405,22 +403,6 @@ public class NightlySettlementJobConfig {
                     ps.setObject(10, LocalDateTime.now());
                 })
                 .assertUpdates(false)
-                .build();
-    }
-
-    // ---------------------------------------------------------------- 4. settlementStep (7단계)
-
-    /** 판정을 통과한 날짜만 여기 온다. 정산 계산(기획사 일 정산)은 7단계에서 이 Step을 바꾼다 */
-    private Step settlementStep() {
-        return new StepBuilder("settlementStep", jobRepository)
-                .tasklet((contribution, chunkContext) -> {
-                    LocalDate date = targetDate(chunkContext.getStepContext().getStepExecution().getJobParameters());
-                    Long matched = new JdbcTemplate(dataSource).queryForObject("""
-                            SELECT COUNT(*) FROM reconciliation_result WHERE settle_date = ? AND result_type = ?""",
-                            Long.class, date, ReconciliationResultType.MATCHED.name());
-                    log.info("정산 대상(MATCHED) {}건, targetDate={}. 정산 계산은 7단계에서 구현", matched, date);
-                    return RepeatStatus.FINISHED;
-                }, transactionManager)
                 .build();
     }
 }

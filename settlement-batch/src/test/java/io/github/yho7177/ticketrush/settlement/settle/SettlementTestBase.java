@@ -43,6 +43,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.mysql.MySQLContainer;
@@ -62,7 +64,6 @@ import org.testcontainers.mysql.MySQLContainer;
  */
 @SpringBatchTest
 @SpringBootTest(properties = {
-        "reconciliation.pg-files-dir=build/test-settle-pg-files",
         // 298건 = 파티션 8개 × 37~38건, 파티션마다 6청크이고 마지막 청크는 꽉 차지 않는다
         "settlement.chunk-size=7",
         // 테스트가 02:00에 돌아도 야간 실행이 끼어들지 않는다
@@ -78,6 +79,14 @@ abstract class SettlementTestBase {
 
     static {
         mysql.start();
+    }
+
+    /** 테스트 클래스들이 다른 JVM에서 동시에 돌아도 서로의 PG 파일을 읽지 않게 JVM마다 폴더를 따로 쓴다 */
+    static final Path PG_FILES = Path.of("build/test-settle-pg-files", String.valueOf(ProcessHandle.current().pid()));
+
+    @DynamicPropertySource
+    static void pgFiles(DynamicPropertyRegistry registry) {
+        registry.add("reconciliation.pg-files-dir", PG_FILES::toString);
     }
 
     static final LocalDate D = LocalDate.of(2026, 11, 30);
@@ -294,14 +303,13 @@ abstract class SettlementTestBase {
                 out.append("%s,CANCEL,pgc_%d,%d,%d,0,2026-11-30T20:00\n".formatted(txId(id), id, id, pgAmount));
             }
         }
-        Path dir = Path.of("build/test-settle-pg-files");
-        Files.createDirectories(dir);
-        Files.writeString(dir.resolve("pg-transactions-" + D + ".csv"), out);
+        Files.createDirectories(PG_FILES);
+        Files.writeString(PG_FILES.resolve("pg-transactions-" + D + ".csv"), out);
         // 다음 날 파일에는 지난 결제의 취소 줄만 있다
         StringBuilder next = new StringBuilder(PgFileLine.HEADER).append('\n');
         for (long id : new long[] {11, 12, 13, 14, 20}) {
             next.append("%s,CANCEL,pgc_%d,%d,%d,0,2026-12-01T09:00\n".formatted(txId(id), id, id, amount(id)));
         }
-        Files.writeString(dir.resolve("pg-transactions-" + NEXT + ".csv"), next);
+        Files.writeString(PG_FILES.resolve("pg-transactions-" + NEXT + ".csv"), next);
     }
 }

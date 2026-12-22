@@ -18,6 +18,7 @@ import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.StepExecution;
 import org.springframework.batch.core.step.builder.StepBuilder;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
+import org.springframework.batch.infrastructure.item.database.AbstractPagingItemReader;
 import org.springframework.batch.infrastructure.item.database.JdbcBatchItemWriter;
 import org.springframework.batch.infrastructure.item.database.JdbcPagingItemReader;
 import org.springframework.batch.infrastructure.item.database.Order;
@@ -26,12 +27,14 @@ import org.springframework.batch.infrastructure.item.database.builder.JdbcPaging
 import org.springframework.batch.infrastructure.item.database.support.MySqlPagingQueryProvider;
 import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.retry.RetryPolicy;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.PlatformTransactionManager;
 
 /**
@@ -50,6 +53,19 @@ public class SettlementStepConfig {
             .includes(TransientDataAccessException.class)
             .maxRetries(3).delay(Duration.ofMillis(200)).multiplier(2)
             .build();
+
+    static final String SALE_COLUMNS = """
+            STRAIGHT_JOIN r.pg_tx_id, r.payment_id, e.organizer_id, p.amount, o.platform_fee_rate, t.pg_fee""";
+    static final String SALE_TABLES = """
+            reconciliation_result r
+            JOIN pg_transaction t
+              ON t.settle_date = r.settle_date AND t.pg_tx_id = r.pg_tx_id AND t.tx_type = 'APPROVE'
+            JOIN payment p ON p.id = r.payment_id
+            JOIN reservation v ON v.id = p.reservation_id
+            JOIN event e ON e.id = v.event_id
+            JOIN organizer o ON o.id = e.organizer_id""";
+    static final RowMapper<SaleRow> SALE_ROW = (rs, i) -> new SaleRow(rs.getString(1), rs.getLong(2), rs.getLong(3),
+            rs.getLong(4), rs.getBigDecimal(5), rs.getLong(6));
 
     private final JobRepository jobRepository;
     private final PlatformTransactionManager transactionManager;
@@ -71,6 +87,7 @@ public class SettlementStepConfig {
      * 재시작하면 끝난 파티션은 건너뛰고, 실패한 파티션만 저장된 구간과 위치에서 이어 간다.
      */
     @Bean
+    @ConditionalOnExpression("'${settlement.experiment:}' != 'multi-threaded'")
     Step saleDetailStep(Step saleDetailWorker, Partitioner salePartitioner) {
         SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor("settle-");
         executor.setVirtualThreads(true);
@@ -92,7 +109,7 @@ public class SettlementStepConfig {
     }
 
     @Bean
-    Step saleDetailWorker(JdbcPagingItemReader<SaleRow> saleReader, ItemProcessor<SaleRow, SettlementLine> saleProcessor,
+    Step saleDetailWorker(AbstractPagingItemReader<SaleRow> saleReader, ItemProcessor<SaleRow, SettlementLine> saleProcessor,
                           JdbcBatchItemWriter<SettlementLine> settlementLineWriter, SettlementSkips settlementSkips,
                           StepThroughput throughput) {
         return new StepBuilder("saleDetailWorker", jobRepository)
@@ -116,21 +133,14 @@ public class SettlementStepConfig {
      */
     @Bean
     @StepScope
+    @ConditionalOnExpression("'${settlement.experiment:}' != 'offset'")
     JdbcPagingItemReader<SaleRow> saleReader(
             @Value("#{jobParameters['targetDate']}") String targetDate,
             @Value("#{stepExecutionContext['fromPgTxId']}") String from,
             @Value("#{stepExecutionContext['toPgTxId']}") String to) throws Exception {
         MySqlPagingQueryProvider query = new MySqlPagingQueryProvider();
-        query.setSelectClause("""
-                STRAIGHT_JOIN r.pg_tx_id, r.payment_id, e.organizer_id, p.amount, o.platform_fee_rate, t.pg_fee""");
-        query.setFromClause("""
-                reconciliation_result r
-                JOIN pg_transaction t
-                  ON t.settle_date = r.settle_date AND t.pg_tx_id = r.pg_tx_id AND t.tx_type = 'APPROVE'
-                JOIN payment p ON p.id = r.payment_id
-                JOIN reservation v ON v.id = p.reservation_id
-                JOIN event e ON e.id = v.event_id
-                JOIN organizer o ON o.id = e.organizer_id""");
+        query.setSelectClause(SALE_COLUMNS);
+        query.setFromClause(SALE_TABLES);
         String where = "r.settle_date = :date AND r.result_type = 'MATCHED'";
         Map<String, Object> parameters = new HashMap<>(Map.of("date", LocalDate.parse(targetDate)));
         if (from != null) {
@@ -149,8 +159,7 @@ public class SettlementStepConfig {
                 .queryProvider(query)
                 .parameterValues(parameters)
                 .pageSize(properties.chunkSize())
-                .rowMapper((rs, i) -> new SaleRow(rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getLong(4),
-                        rs.getBigDecimal(5), rs.getLong(6)))
+                .rowMapper(SALE_ROW)
                 .build();
     }
 

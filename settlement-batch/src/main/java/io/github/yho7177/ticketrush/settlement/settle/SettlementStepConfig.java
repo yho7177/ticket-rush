@@ -7,6 +7,8 @@ import java.util.Map;
 import javax.sql.DataSource;
 
 import io.github.yho7177.ticketrush.settlement.reconcile.PgTxIdRangePartitioner;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.core.partition.Partitioner;
 import org.springframework.batch.core.repository.JobRepository;
@@ -19,6 +21,7 @@ import org.springframework.batch.infrastructure.item.database.Order;
 import org.springframework.batch.infrastructure.item.database.builder.JdbcBatchItemWriterBuilder;
 import org.springframework.batch.infrastructure.item.database.builder.JdbcPagingItemReaderBuilder;
 import org.springframework.batch.infrastructure.item.database.support.MySqlPagingQueryProvider;
+import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -34,6 +37,8 @@ import org.springframework.transaction.PlatformTransactionManager;
  */
 @Configuration
 public class SettlementStepConfig {
+
+    private static final Logger log = LoggerFactory.getLogger(SettlementStepConfig.class);
 
     private final JobRepository jobRepository;
     private final PlatformTransactionManager transactionManager;
@@ -192,6 +197,24 @@ public class SettlementStepConfig {
     ItemProcessor<RefundRow, SettlementLine> refundProcessor(@Value("#{jobParameters['targetDate']}") String targetDate) {
         LocalDate date = LocalDate.parse(targetDate);
         return row -> SettlementLine.refund(row, date);
+    }
+
+    // ---------------------------------------------------------------- summaryStep
+
+    /** 기획사별 합계. 확정·지급된 정산은 다시 돌려도 바뀌지 않는다 */
+    @Bean
+    Step summaryStep(SettlementRepository settlements) {
+        return new StepBuilder("summaryStep", jobRepository)
+                .tasklet((contribution, chunkContext) -> {
+                    LocalDate date = LocalDate.parse(contribution.getStepExecution().getJobParameters().getString("targetDate"));
+                    settlements.summarize(date);
+                    SettlementRepository.Totals totals = settlements.totals(date);
+                    contribution.incrementWriteCount(totals.organizers() - totals.locked());
+                    log.info("[정산 합계] targetDate={} 기획사 {}곳(확정·지급되어 그대로 둔 {}곳), 지급액 합계 {}원",
+                            date, totals.organizers(), totals.locked(), totals.payoutAmount());
+                    return RepeatStatus.FINISHED;
+                }, transactionManager)
+                .build();
     }
 
     // ---------------------------------------------------------------- 공용 Writer

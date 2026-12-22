@@ -109,6 +109,7 @@ class NightlySettlementJobTest {
         jdbc.execute("TRUNCATE TABLE reconciliation_result");
         jdbc.execute("TRUNCATE TABLE pg_transaction");
         jdbc.execute("TRUNCATE TABLE settlement_detail");
+        jdbc.execute("TRUNCATE TABLE settlement");
         if (jdbc.queryForObject("SELECT COUNT(*) FROM payment", Long.class) == 0) {
             seedPayments();
         }

@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -36,8 +39,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
@@ -61,6 +66,7 @@ import org.testcontainers.mysql.MySQLContainer;
         // 298건 = 파티션 8개 × 37~38건, 파티션마다 6청크이고 마지막 청크는 꽉 차지 않는다
         "settlement.chunk-size=7",
 })
+@AutoConfigureMockMvc
 @Testcontainers(disabledWithoutDocker = true)
 class SettlementStepsTest {
 
@@ -81,6 +87,8 @@ class SettlementStepsTest {
     JobRepositoryTestUtils jobRepositoryTestUtils;
     @Autowired
     JdbcTemplate jdbc;
+    @Autowired
+    MockMvc mvc;
     @MockitoSpyBean
     JdbcBatchItemWriter<SettlementLine> settlementLineWriter;
 
@@ -88,7 +96,7 @@ class SettlementStepsTest {
     void setUp(@Autowired @Qualifier("nightlySettlementJob") Job job) throws IOException {
         jobs.setJob(job);
         jobRepositoryTestUtils.removeJobExecutions();
-        for (String table : List.of("settlement_detail", "reconciliation_result", "pg_transaction")) {
+        for (String table : List.of("settlement", "settlement_detail", "reconciliation_result", "pg_transaction")) {
             jdbc.execute("TRUNCATE TABLE " + table);
         }
         if (jdbc.queryForObject("SELECT COUNT(*) FROM payment", Long.class) == 0) {
@@ -191,6 +199,79 @@ class SettlementStepsTest {
 
         jdbc.update("DELETE FROM settlement_detail WHERE settle_date = ?", NEXT);
         assertThat(fingerprint()).isEqualTo(saleDay);
+    }
+
+    @Test
+    void 기획사별_합계가_결제에서_바로_계산한_값과_같고_API로_조회된다() throws Exception {
+        run();
+
+        long[] rates = {500, 700, 1_234};
+        for (int organizer = 1; organizer <= 3; organizer++) {
+            long sales = 0, refunds = 0, platformFee = 0, pgFee = 0;
+            for (long id = 1; id <= PAYMENTS; id++) {
+                if (id % 3 + 1 != organizer || id == 20 || id == 21) {
+                    continue;
+                }
+                sales += amount(id);
+                if (id <= 10) {
+                    refunds += amount(id);   // 같은 날 환불은 수수료까지 0이 된다
+                } else {
+                    platformFee += amount(id) * rates[organizer - 1] / 10_000;
+                    pgFee += amount(id) * 25 / 1_000;
+                }
+            }
+            assertThat(settlement(D, organizer)).as("기획사 " + organizer).containsExactly(
+                    sales, refunds, platformFee, pgFee, sales - refunds - platformFee - pgFee, "CALCULATED");
+        }
+
+        long payout = jdbc.queryForObject("SELECT SUM(net_amount) FROM settlement_detail", Long.class);
+        mvc.perform(get("/api/admin/settlements").param("date", D.toString()).param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.job.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.totals.organizers").value(3))
+                .andExpect(jsonPath("$.totals.payoutAmount").value(payout))
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].organizerName").value("A"))
+                .andExpect(jsonPath("$.items[0].status").value("CALCULATED"))
+                .andExpect(jsonPath("$.nextAfterOrganizerId").value(2));
+        mvc.perform(get("/api/admin/settlements").param("date", D.toString()).param("size", "2").param("afterOrganizerId", "2"))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].organizerId").value(3))
+                .andExpect(jsonPath("$.nextAfterOrganizerId").doesNotExist());
+        mvc.perform(get("/api/admin/settlements").param("date", "2026-01-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totals.organizers").value(0))
+                .andExpect(jsonPath("$.items.length()").value(0));
+    }
+
+    @Test
+    void 환불만_있는_날의_지급액은_음수로_저장된다() throws Exception {
+        run();
+        run(NEXT, BatchStatus.COMPLETED);
+
+        assertThat(settlement(NEXT, 3)).containsExactly(0L, 10_408L, -1_284L, -260L, -8_864L, "CALCULATED");
+    }
+
+    @Test
+    void 확정되거나_지급된_정산은_다시_돌려도_그대로다() throws Exception {
+        run();
+        jdbc.update("UPDATE settlement SET status = 'CONFIRMED' WHERE organizer_id = 1");
+        jdbc.update("UPDATE settlement SET status = 'PAID' WHERE organizer_id = 2");
+        List<Map<String, Object>> locked = jdbc.queryForList("SELECT * FROM settlement WHERE organizer_id IN (1, 2) ORDER BY id");
+        List<Object> calculated = settlement(D, 3);
+
+        // 수수료율이 바뀐 채 강제로 다시 돌린다. 보호가 없으면 세 행 모두 값이 달라진다
+        jdbc.update("UPDATE organizer SET platform_fee_rate = 0.2000");
+        jobRepositoryTestUtils.removeJobExecutions();
+        try {
+            run();
+        } finally {
+            jdbc.update("UPDATE organizer SET platform_fee_rate = ELT(id, 0.0500, 0.0700, 0.1234)");
+        }
+
+        assertThat(jdbc.queryForList("SELECT * FROM settlement WHERE organizer_id IN (1, 2) ORDER BY id")).isEqualTo(locked);
+        assertThat(settlement(D, 3)).isNotEqualTo(calculated);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlement", Long.class)).isEqualTo(3);
     }
 
     @Test
@@ -300,6 +381,15 @@ class SettlementStepsTest {
                 SELECT organizer_id, gross_amount, platform_fee, pg_fee, net_amount
                   FROM settlement_detail WHERE payment_id = ? AND line_type = ?""",
                 (rs, i) -> List.of(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5)), paymentId, type);
+    }
+
+    /** 판매, 환불, 플랫폼 수수료, PG 수수료, 지급액, 상태 */
+    List<Object> settlement(LocalDate date, long organizerId) {
+        return jdbc.queryForObject("""
+                SELECT total_sales, total_refunds, platform_fee, pg_fee, payout_amount, status
+                  FROM settlement WHERE settle_date = ? AND organizer_id = ?""",
+                (rs, i) -> List.of(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getString(6)),
+                date, organizerId);
     }
 
     List<Long> refundedPayments(LocalDate date) {

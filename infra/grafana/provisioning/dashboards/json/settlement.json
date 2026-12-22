@@ -1,0 +1,47 @@
+{
+  "uid": "ticket-rush-settlement",
+  "title": "ticket-rush 야간 정산",
+  "tags": ["ticket-rush", "settlement"],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-30m", "to": "now" },
+  "templating": { "list": [] },
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Step별 처리량 (초당 쓴 건수)",
+      "description": "파티션 Step은 파티션을 합친 값이다. 떠 있는 서버에서 돌린 Job만 보인다(ADR 0024).",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 10 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "sum by (step) (rate(settlement_step_items_total{application=\"settlement-batch\"}[15s])) > 0", "legendFormat": "{{step}}" } ],
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 10, "showPoints": "never", "axisLabel": "건/초" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 2, "type": "bargauge", "title": "마지막 실행의 Step별 소요 시간",
+      "gridPos": { "x": 0, "y": 10, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "settlement_step_duration_seconds{application=\"settlement-batch\"}", "legendFormat": "{{step}}", "instant": true } ],
+      "fieldConfig": { "defaults": { "unit": "s", "min": 0, "color": { "mode": "fixed", "fixedColor": "blue" } }, "overrides": [] },
+      "options": { "orientation": "horizontal", "displayMode": "basic", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "id": 3, "type": "bargauge", "title": "확인할 것 (0이 아니면 사람이 본다)",
+      "description": "항목 뜻은 ReportItem.java와 [정산 확인 필요] 로그에 있다.",
+      "gridPos": { "x": 12, "y": 10, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "settlement_report{application=\"settlement-batch\", item!~\"MATCHED|MISMATCH|SALE|REFUND|REFUND_SALE_EXCLUDED\"}", "legendFormat": "{{item}}", "instant": true } ],
+      "fieldConfig": { "defaults": { "unit": "none", "min": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 } ] } }, "overrides": [] },
+      "options": { "orientation": "horizontal", "displayMode": "basic", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "id": 4, "type": "stat", "title": "마지막 정산 건수",
+      "gridPos": { "x": 0, "y": 19, "w": 24, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "settlement_report{application=\"settlement-batch\", item=~\"MATCHED|MISMATCH|SALE|REFUND|REFUND_SALE_EXCLUDED\"}", "legendFormat": "{{item}}", "instant": true } ],
+      "fieldConfig": { "defaults": { "unit": "none", "color": { "mode": "fixed", "fixedColor": "text" } }, "overrides": [] },
+      "options": { "graphMode": "none", "colorMode": "none", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    }
+  ]
+}

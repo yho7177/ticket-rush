@@ -8,12 +8,14 @@ import java.util.Map;
 import javax.sql.DataSource;
 
 import io.github.yho7177.ticketrush.settlement.reconcile.PgTxIdRangePartitioner;
+import io.github.yho7177.ticketrush.settlement.reconcile.StepThroughput;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.core.partition.Partitioner;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
+import org.springframework.batch.core.step.StepExecution;
 import org.springframework.batch.core.step.builder.StepBuilder;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
 import org.springframework.batch.infrastructure.item.database.JdbcBatchItemWriter;
@@ -91,7 +93,8 @@ public class SettlementStepConfig {
 
     @Bean
     Step saleDetailWorker(JdbcPagingItemReader<SaleRow> saleReader, ItemProcessor<SaleRow, SettlementLine> saleProcessor,
-                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter, SettlementSkips settlementSkips) {
+                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter, SettlementSkips settlementSkips,
+                          StepThroughput throughput) {
         return new StepBuilder("saleDetailWorker", jobRepository)
                 .<SaleRow, SettlementLine>chunk(properties.chunkSize())
                 .reader(saleReader)
@@ -102,6 +105,7 @@ public class SettlementStepConfig {
                 .retryPolicy(TRANSIENT_ERRORS)
                 .skipPolicy(settlementSkips)
                 .skipListener(settlementSkips)
+                .listener(throughput.of("saleDetailStep"))
                 .build();
     }
 
@@ -166,7 +170,8 @@ public class SettlementStepConfig {
     @Bean
     Step refundDetailStep(JdbcPagingItemReader<RefundRow> refundReader,
                           ItemProcessor<RefundRow, SettlementLine> refundProcessor,
-                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter, SettlementSkips settlementSkips) {
+                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter, SettlementSkips settlementSkips,
+                          StepThroughput throughput) {
         return new StepBuilder("refundDetailStep", jobRepository)
                 .<RefundRow, SettlementLine>chunk(properties.chunkSize())
                 .reader(refundReader)
@@ -177,6 +182,7 @@ public class SettlementStepConfig {
                 .retryPolicy(TRANSIENT_ERRORS)
                 .skipPolicy(settlementSkips)
                 .skipListener(settlementSkips)
+                .listener(throughput.of("refundDetailStep"))
                 .build();
     }
 
@@ -229,6 +235,20 @@ public class SettlementStepConfig {
                     contribution.incrementWriteCount(totals.organizers() - totals.locked());
                     log.info("[정산 합계] targetDate={} 기획사 {}곳(확정·지급되어 그대로 둔 {}곳), 지급액 합계 {}원",
                             date, totals.organizers(), totals.locked(), totals.payoutAmount());
+                    return RepeatStatus.FINISHED;
+                }, transactionManager)
+                .build();
+    }
+
+    // ---------------------------------------------------------------- reportStep
+
+    /** 건수, 확인할 것, 소요 시간을 로그와 지표로 남긴다 */
+    @Bean
+    Step reportStep(SettlementReporter reporter) {
+        return new StepBuilder("reportStep", jobRepository)
+                .tasklet((contribution, chunkContext) -> {
+                    StepExecution step = contribution.getStepExecution();
+                    reporter.report(LocalDate.parse(step.getJobParameters().getString("targetDate")), step.getJobExecution());
                     return RepeatStatus.FINISHED;
                 }, transactionManager)
                 .build();

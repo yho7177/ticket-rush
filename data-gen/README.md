@@ -56,6 +56,7 @@ awk -f data-gen/analyze.awk data-gen/results/experiments/baseline-500000/samples
 | `run-reconciliation.ps1` | 이미지 빌드 → 대사 결과·PG 적재·야간 Job 메타 비우기 → CLI 실행 → Step 시간·지문 → 정답지 대조 → 같은 날짜 재실행 거절 → 메타 지우고 다시 돌려 지문 비교 |
 | `answer-key-table.sql` | 정답지 CSV를 넣을 `answer_key` 테이블 |
 | `reconciliation-check.sql` | 정답지와 `reconciliation_result`를 양방향으로 대조, 모두 `SAME`이면 통과 |
+| `settlement-check.sql` | 정산 검산(7단계): `settlement_detail`·`settlement`를 원본(결제, 환불, PG 파일)에서 다시 계산한 값과 대조, 모두 `SAME`이면 통과. 먼저 `SET @settle_date = '2026-11-30';` |
 | `load-experiment.sh` | `pgFileLoadStep` 속도 원인 가리기(변형: baseline chunk-5000 batch-cpu-2 redo-1g flush-relaxed) |
 
 ```powershell

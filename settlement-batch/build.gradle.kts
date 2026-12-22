@@ -20,3 +20,8 @@ dependencies {
     testImplementation(libs.testcontainers.junit.jupiter)
     testImplementation(libs.testcontainers.mysql)
 }
+
+// SettlementStepsTest가 검산 SQL을 직접 돌린다. 파일이 바뀌면 테스트도 다시 돈다
+tasks.test {
+    inputs.file(rootProject.file("data-gen/settlement-check.sql"))
+}

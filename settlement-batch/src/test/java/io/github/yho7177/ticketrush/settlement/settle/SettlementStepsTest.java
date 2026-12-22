@@ -11,7 +11,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +27,8 @@ import java.util.stream.Collectors;
 import java.util.stream.LongStream;
 
 import io.github.yho7177.ticketrush.settlement.reconcile.PgFileLine;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.batch.core.BatchStatus;
@@ -43,6 +49,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -92,6 +99,10 @@ class SettlementStepsTest {
     JdbcTemplate jdbc;
     @Autowired
     MockMvc mvc;
+    @Autowired
+    MeterRegistry registry;
+    @Autowired
+    SettlementReporter reporter;
     @MockitoSpyBean
     JdbcBatchItemWriter<SettlementLine> settlementLineWriter;
 
@@ -340,6 +351,78 @@ class SettlementStepsTest {
     }
 
     @Test
+    void 리포트는_판매와_환불이_어떻게_됐는지_남김없이_센다() throws Exception {
+        run();
+        assertThat(report()).isEqualTo(Map.of(
+                ReportItem.MATCHED, 298L, ReportItem.MISMATCH, 2L, ReportItem.SALE, 298L, ReportItem.REFUND, 10L));
+
+        run(NEXT, BatchStatus.COMPLETED);
+        // 14 PG에만, 15 우리에만, 20 판매가 금액 불일치. 셋 다 차감되지 않았다
+        assertThat(report()).isEqualTo(Map.of(ReportItem.REFUND, 3L, ReportItem.REFUND_PG_ONLY, 1L,
+                ReportItem.REFUND_OURS_ONLY, 1L, ReportItem.REFUND_SALE_EXCLUDED, 1L));
+
+        for (String step : List.of("pgFileLoadStep", "saleDetailStep", "refundDetailStep", "summaryStep", "job")) {
+            assertThat(registry.get("settlement.step.duration").tag("step", step).gauge().value()).as(step).isPositive();
+        }
+    }
+
+    @Test
+    void 앞_날짜_정산이_끝나지_않았으면_빠진_환불을_리포트에_센다() throws Exception {
+        run(NEXT, BatchStatus.COMPLETED);
+
+        assertThat(refundedPayments(NEXT)).isEmpty();
+        // 11~13과 20. 앞 날짜 대사가 없어 20이 불일치인지도 아직 모른다
+        assertThat(report()).isEqualTo(Map.of(ReportItem.REFUND_WAITING_SALE, 4L, ReportItem.REFUND_PG_ONLY, 1L,
+                ReportItem.REFUND_OURS_ONLY, 1L));
+    }
+
+    @Test
+    void 리포트는_빠진_줄과_남은_줄과_어긋난_합계를_찾는다() throws Exception {
+        writePgFile(Set.of(50L));
+        run();
+        jdbc.update("DELETE FROM settlement_detail WHERE payment_id = 1 AND line_type = 'REFUND'");
+        jdbc.update("DELETE FROM settlement_detail WHERE payment_id = 60");
+        jdbc.update("UPDATE settlement_detail SET settle_date = '2026-11-29' WHERE payment_id = 70");
+        jdbc.update("UPDATE reconciliation_result SET result_type = 'STATUS_MISMATCH' WHERE payment_id = 80");
+        jdbc.update("UPDATE settlement SET pg_fee = pg_fee + 1, status = 'CONFIRMED' WHERE organizer_id = 3");
+
+        Map<ReportItem, Long> counts = reporter.count(D);
+
+        assertThat(counts).containsAllEntriesOf(Map.of(ReportItem.SKIPPED, 1L, ReportItem.REFUND_MISSING, 1L,
+                ReportItem.SALE_MISSING, 1L, ReportItem.OTHER_DATE, 1L, ReportItem.STALE_LINE, 1L));
+        // 1과 70은 기획사 2, 60은 기획사 1, 직접 고친 합계는 기획사 3
+        assertThat(counts).containsEntry(ReportItem.ORGANIZER_DIFF, 3L);
+    }
+
+    @Test
+    void 처리_건수_지표는_Step마다_쓴_건수만큼_는다() throws Exception {
+        Map<String, Double> before = stepItems();
+        run();
+        Map<String, Double> after = stepItems();
+
+        after.replaceAll((step, n) -> n - before.get(step));
+        // 적재 = 승인 299줄 + 취소 10줄, 우리 기준 대사 = PG 파일에 없는 21번 하나
+        assertThat(after).isEqualTo(Map.of("pgFileLoadStep", 309.0, "pgSideReconcileStep", 299.0,
+                "ourSideReconcileStep", 1.0, "saleDetailStep", 298.0, "refundDetailStep", 10.0));
+    }
+
+    @Test
+    void 검산_SQL은_원본에서_다시_계산한_값과_비교하고_1원만_달라도_찾는다() throws Exception {
+        writePgFile(Set.of(50L));   // 건너뛴 거래가 있어도 통과한다
+        run();
+        run(NEXT, BatchStatus.COMPLETED);
+        assertThat(settlementCheck(D)).hasSize(7).allSatisfy(row -> assertThat(row).endsWith("SAME"));
+        assertThat(settlementCheck(NEXT)).hasSize(7).allSatisfy(row -> assertThat(row).endsWith("SAME"));
+
+        jdbc.update("UPDATE settlement_detail SET platform_fee = platform_fee + 1, net_amount = net_amount - 1 WHERE payment_id = 30");
+        jdbc.update("DELETE FROM settlement_detail WHERE payment_id = 5 AND line_type = 'REFUND'");
+        jdbc.update("UPDATE settlement SET payout_amount = payout_amount - 1 WHERE settle_date = ? AND organizer_id = 1", D);
+        assertThat(settlementCheck(D)).filteredOn(row -> row.endsWith("DIFF")).extracting(row -> row.split(":")[0])
+                .containsExactly("REFUND line count", "SALE lines not identical", "REFUND lines not identical",
+                        "organizers not identical", "payout sum");
+    }
+
+    @Test
     void 환불_금액이_판매_금액과_다르면_데이터_오류다() {
         assertThatThrownBy(() -> SettlementLine.refund(new RefundRow("pg_1", 1, 1, 9_000, 10_000, 10_000, 500, 250, 9_250), D))
                 .isInstanceOf(SettlementDataException.class).hasMessageContaining("9000");
@@ -498,6 +581,39 @@ class SettlementStepsTest {
         for (String table : List.of("batch_skip_log", "settlement", "settlement_detail", "reconciliation_result", "pg_transaction")) {
             jdbc.execute("TRUNCATE TABLE " + table);
         }
+    }
+
+    /** 마지막 reportStep이 지표로 남긴 건수(0은 뺀다) */
+    Map<ReportItem, Long> report() {
+        return Arrays.stream(ReportItem.values())
+                .filter(item -> reportGauge(item) != 0)
+                .collect(Collectors.toMap(item -> item, this::reportGauge));
+    }
+
+    long reportGauge(ReportItem item) {
+        return (long) registry.get("settlement.report").tag("item", item.name()).gauge().value();
+    }
+
+    Map<String, Double> stepItems() {
+        return registry.get("settlement.step.items").counters().stream()
+                .collect(Collectors.toMap(c -> c.getId().getTag("step"), Counter::count));
+    }
+
+    /** data-gen/settlement-check.sql을 그대로 돌린다. "항목: 기대 실제 SAME|DIFF" */
+    List<String> settlementCheck(LocalDate date) throws IOException {
+        String sql = Files.readString(Path.of("../data-gen/settlement-check.sql")).strip().replaceFirst(";$", "");
+        return jdbc.execute((ConnectionCallback<List<String>>) connection -> {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SET @settle_date = '" + date + "'");
+                List<String> rows = new ArrayList<>();
+                try (ResultSet rs = statement.executeQuery(sql)) {
+                    while (rs.next()) {
+                        rows.add("%s: %s %s %s".formatted(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)));
+                    }
+                }
+                return rows;
+            }
+        });
     }
 
     static String txId(long id) {

@@ -44,7 +44,7 @@ import org.springframework.transaction.PlatformTransactionManager;
  * JobParameter: targetDate=2026-11-30 (이것 하나. 같은 날짜 = 같은 JobInstance)
  *
  * pgFileLoadStep ─▶ pgSideReconcileStep(파티션 N개) ─▶ ourSideReconcileStep ─▶ 판정 Decider
- *                                                                              ├─ CONTINUE ─▶ saleDetailStep ─▶ refundDetailStep ─▶ summaryStep
+ *                                                                              ├─ CONTINUE ─▶ saleDetailStep ─▶ refundDetailStep ─▶ summaryStep ─▶ reportStep
  *                                                                              └─ HALT(불일치 > 1%) ─▶ Job FAILED
  * </pre>
  * 적재·대사 세 Step은 모두 다시 실행해도 결과가 같다(멱등). 적재는 {@code ON DUPLICATE KEY UPDATE}, 대사 결과는
@@ -74,7 +74,7 @@ public class NightlySettlementJobConfig {
     @Bean
     Job nightlySettlementJob(Step pgFileLoadStep, Step pgSideReconcileStep, Step ourSideReconcileStep,
                              ReconciliationDecider reconciliationDecider, Step saleDetailStep,
-                             Step refundDetailStep, Step summaryStep) {
+                             Step refundDetailStep, Step summaryStep, Step reportStep) {
         return new JobBuilder(JOB_NAME, jobRepository)
                 .validator(NightlySettlementJobConfig::validate)
                 .start(pgFileLoadStep)
@@ -83,7 +83,7 @@ public class NightlySettlementJobConfig {
                 .next(reconciliationDecider)
                     .on(ReconciliationDecider.HALT.getName()).fail()
                 .from(reconciliationDecider)
-                    .on("*").to(saleDetailStep).next(refundDetailStep).next(summaryStep)
+                    .on("*").to(saleDetailStep).next(refundDetailStep).next(summaryStep).next(reportStep)
                 .end()
                 .build();
     }
@@ -114,13 +114,14 @@ public class NightlySettlementJobConfig {
 
     @Bean
     Step pgFileLoadStep(FlatFileItemReader<PgFileLine> pgFileReader, ItemProcessor<PgFileLine, PgFileLine> pgFileLineCheck,
-                        JdbcBatchItemWriter<PgFileLine> pgTransactionWriter) {
+                        JdbcBatchItemWriter<PgFileLine> pgTransactionWriter, StepThroughput throughput) {
         return new StepBuilder("pgFileLoadStep", jobRepository)
                 .<PgFileLine, PgFileLine>chunk(properties.chunkSize())
                 .reader(pgFileReader)
                 .processor(pgFileLineCheck)
                 .writer(pgTransactionWriter)
                 .transactionManager(transactionManager)
+                .listener(throughput.of("pgFileLoadStep"))
                 .allowStartIfComplete(true)
                 .build();
     }
@@ -230,13 +231,14 @@ public class NightlySettlementJobConfig {
     @Bean
     Step pgSideReconcileWorker(JdbcCursorItemReader<Reconciler.PgSideRow> pgSideReader,
                                ItemProcessor<Reconciler.PgSideRow, ReconciliationResult> pgSideProcessor,
-                               JdbcBatchItemWriter<ReconciliationResult> reconciliationResultWriter) {
+                               JdbcBatchItemWriter<ReconciliationResult> reconciliationResultWriter, StepThroughput throughput) {
         return new StepBuilder("pgSideReconcileWorker", jobRepository)
                 .<Reconciler.PgSideRow, ReconciliationResult>chunk(properties.chunkSize())
                 .reader(pgSideReader)
                 .processor(pgSideProcessor)
                 .writer(reconciliationResultWriter)
                 .transactionManager(transactionManager)
+                .listener(throughput.of("pgSideReconcileStep"))
                 .allowStartIfComplete(true)
                 .build();
     }
@@ -299,13 +301,14 @@ public class NightlySettlementJobConfig {
     @Bean
     Step ourSideReconcileStep(JdbcCursorItemReader<Reconciler.OurSideRow> ourSideReader,
                               ItemProcessor<Reconciler.OurSideRow, ReconciliationResult> ourSideProcessor,
-                              JdbcBatchItemWriter<ReconciliationResult> reconciliationResultWriter) {
+                              JdbcBatchItemWriter<ReconciliationResult> reconciliationResultWriter, StepThroughput throughput) {
         return new StepBuilder("ourSideReconcileStep", jobRepository)
                 .<Reconciler.OurSideRow, ReconciliationResult>chunk(properties.chunkSize())
                 .reader(ourSideReader)
                 .processor(ourSideProcessor)
                 .writer(reconciliationResultWriter)
                 .transactionManager(transactionManager)
+                .listener(throughput.of("ourSideReconcileStep"))
                 .allowStartIfComplete(true)
                 .build();
     }

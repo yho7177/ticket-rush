@@ -47,7 +47,7 @@ IntelliJ에서 앱을 실행할 때는 인프라만 띄운다: `docker compose u
 | http://localhost:8081/actuator/health | mock-pg |
 | http://localhost:8082/actuator/health | settlement-batch |
 | http://localhost:9090 | Prometheus |
-| http://localhost:3000 | Grafana (admin / admin, 대시보드 `ticket-rush JVM`) |
+| http://localhost:3000 | Grafana (admin / admin, 대시보드 `ticket-rush JVM`, `ticket-rush 야간 정산`) |
 
 부하 테스트 실행 방법은 [load-test/README.md](load-test/README.md)에 있다. 데이터 생성과 대사 측정은 [data-gen/README.md](data-gen/README.md).
 

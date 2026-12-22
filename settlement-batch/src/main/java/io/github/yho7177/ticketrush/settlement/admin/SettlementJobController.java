@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <pre>
  * POST /api/admin/settlement-jobs?date=2026-11-30   202 시작(또는 실패한 날짜 재시작), 409 실행 중·이미 완료
  * GET  /api/admin/settlement-jobs?date=2026-11-30   마지막 실행 상태와 판정
+ * POST /api/admin/settlement-jobs/recover?date=2026-11-30   강제 종료로 "실행 중"에 묶인 기록을 FAILED로 바꾼다(재시작은 따로), 409 살아 있을 수 있음
  * </pre>
  */
 @RestController
@@ -43,8 +44,16 @@ public class SettlementJobController {
         return last == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(last);
     }
 
+    @PostMapping("/recover")
+    public ResponseEntity<SettlementJobService.Execution> recover(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        SettlementJobService.Execution recovered = jobs.recover(date);
+        return recovered == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(recovered);
+    }
+
     @ExceptionHandler({SettlementJobService.AlreadyRunningException.class,
-            SettlementJobService.AlreadyCompletedException.class})
+            SettlementJobService.AlreadyCompletedException.class,
+            SettlementJobService.NotRecoverableException.class})
     ResponseEntity<Map<String, String>> conflict(RuntimeException e) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", e.getMessage()));
     }

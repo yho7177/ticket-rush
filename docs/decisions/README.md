@@ -35,3 +35,4 @@
 | [0029](0029-settlement-restart-resume.md) | 정산 Step 재시작은 커밋된 청크 다음부터 이어 하기(대사 Step과 다름) |
 | [0030](0030-settlement-detail-key.md) | settlement_detail PK를 (pg_tx_id, line_type)으로(V7), 파티션 재실행 데드락 방지 |
 | [0031](0031-settlement-retry-and-skip.md) | 정산 재시도·skip: 일시 오류 3번, 데이터 오류는 batch_skip_log 기준 Job 전체 100건까지 |
+| [0032](0032-nightly-scheduler-and-recovery.md) | 야간 정산은 앱 안 스케줄러(02:00 서울, D-1), 강제 종료로 묶인 실행은 운영자가 recover API로 복구 |

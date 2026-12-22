@@ -68,5 +68,7 @@ awk -f data-gen/analyze.awk data-gen/results/experiments/baseline-500000/samples
 ```powershell
 # 떠 있는 서버(8082)로 실행·조회
 Invoke-RestMethod -Method Post "http://localhost:8082/api/admin/settlement-jobs?date=2026-11-30"
+# 강제 종료로 "실행 중"에 묶였으면 먼저 복구한 뒤 위 명령으로 재시작
+Invoke-RestMethod -Method Post "http://localhost:8082/api/admin/settlement-jobs/recover?date=2026-11-30"
 Invoke-RestMethod "http://localhost:8082/api/admin/reconciliations?date=2026-11-30&type=AMOUNT_MISMATCH&size=20"
 ```

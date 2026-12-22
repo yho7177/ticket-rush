@@ -11,3 +11,7 @@ spring:
       name: dataGenerationJob
   main:
     web-application-type: none
+
+# 작업 하나만 돌고 끝나는 프로세스라 야간 스케줄을 끈다
+settlement:
+  cron: "-"

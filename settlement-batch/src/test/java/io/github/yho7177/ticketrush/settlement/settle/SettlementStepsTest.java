@@ -1,6 +1,7 @@
 package io.github.yho7177.ticketrush.settlement.settle;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
@@ -15,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 import io.github.yho7177.ticketrush.settlement.reconcile.PgFileLine;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,8 +46,11 @@ import org.testcontainers.mysql.MySQLContainer;
  * 결제 300건으로 nightlySettlementJob을 실제 MySQL에서 돌려 정산 Step의 결과를 본다.
  * <pre>
  * 기획사 = id % 3 + 1 (수수료율 5%, 7%, 12.34%), 금액 = 10,001 + id × 37원
- * 1~10   같은 날 환불(우리·PG 모두)   MATCHED → SALE 줄이 있어야 한다
- * 20     PG 금액이 100원 많음         AMOUNT_MISMATCH → 정산하지 않음
+ * 1~10   같은 날 환불(우리·PG 모두)   MATCHED → SALE 줄과 REFUND 줄
+ * 11~13  다음 날 환불(우리·PG 모두)   MATCHED → 다음 날 정산에 REFUND 줄
+ * 14     다음 날 PG 취소 줄만 있음     MATCHED → 차감하지 않음
+ * 15     다음 날 우리 환불만 있음      MATCHED → 차감하지 않음
+ * 20     PG 금액이 100원 많음         AMOUNT_MISMATCH → 정산하지 않음(다음 날 환불도 차감하지 않음)
  * 21     PG 파일에 없음               MISSING_IN_PG   → 정산하지 않음
  * 나머지                              MATCHED
  * </pre>
@@ -65,8 +70,10 @@ class SettlementStepsTest {
             .withUrlParam("rewriteBatchedStatements", "true");
 
     static final LocalDate D = LocalDate.of(2026, 11, 30);
+    static final LocalDate NEXT = D.plusDays(1);
     static final int PAYMENTS = 300;
     static final long MATCHED = 298;
+    static final long SAME_DAY_REFUNDS = 10;
 
     @Autowired
     JobOperatorTestUtils jobs;
@@ -100,7 +107,7 @@ class SettlementStepsTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlement_detail WHERE payment_id IN (20, 21)", Long.class))
                 .isZero();
         // 같은 날 환불된 결제도 SALE 줄은 남는다(ADR 0026)
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlement_detail WHERE payment_id BETWEEN 1 AND 10", Long.class))
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlement_detail WHERE payment_id BETWEEN 1 AND 10 AND line_type = 'SALE'", Long.class))
                 .isEqualTo(10);
 
         assertThat(line(30)).isEqualTo(List.of(1L, 11_111L, 555L, 277L, 10_279L));    // 5%     = 555.55
@@ -116,9 +123,10 @@ class SettlementStepsTest {
                   JOIN event e ON e.id = v.event_id
                   JOIN organizer o ON o.id = e.organizer_id
                   JOIN pg_transaction t ON t.settle_date = d.settle_date AND t.pg_tx_id = p.pg_tx_id AND t.tx_type = 'APPROVE'
-                 WHERE d.organizer_id <> o.id OR d.pg_tx_id <> p.pg_tx_id OR d.gross_amount <> p.amount
+                 WHERE d.line_type = 'SALE'
+                   AND (d.organizer_id <> o.id OR d.pg_tx_id <> p.pg_tx_id OR d.gross_amount <> p.amount
                     OR d.platform_fee <> FLOOR(p.amount * o.platform_fee_rate) OR d.pg_fee <> t.pg_fee
-                    OR d.net_amount <> d.gross_amount - d.platform_fee - d.pg_fee""", Long.class)).isZero();
+                    OR d.net_amount <> d.gross_amount - d.platform_fee - d.pg_fee)""", Long.class)).isZero();
     }
 
     @Test
@@ -130,7 +138,7 @@ class SettlementStepsTest {
         run();
 
         assertThat(fingerprint()).isEqualTo(first);
-        assertThat(first.get("line_count")).isEqualTo(MATCHED);
+        assertThat(first.get("line_count")).isEqualTo(MATCHED + SAME_DAY_REFUNDS);
     }
 
     @Test
@@ -146,7 +154,51 @@ class SettlementStepsTest {
         assertThat(jdbc.queryForObject("SELECT settle_date FROM settlement_detail WHERE payment_id = 40", LocalDate.class))
                 .isEqualTo(LocalDate.of(2026, 11, 29));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlement_detail WHERE settle_date = ?", Long.class, D))
-                .isEqualTo(MATCHED - 1);
+                .isEqualTo(MATCHED - 1 + SAME_DAY_REFUNDS);
+    }
+
+    @Test
+    void 같은_날_환불된_결제는_SALE_줄과_REFUND_줄이_둘_다_남고_합이_0이다() throws Exception {
+        run();
+
+        assertThat(refundedPayments(D)).containsExactly(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L);
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM (
+                    SELECT payment_id FROM settlement_detail WHERE payment_id BETWEEN 1 AND 10 GROUP BY payment_id
+                    HAVING COUNT(*) = 2 AND SUM(gross_amount) = 0 AND SUM(platform_fee) = 0
+                       AND SUM(pg_fee) = 0 AND SUM(net_amount) = 0) t""", Long.class)).isEqualTo(10);
+    }
+
+    @Test
+    void 다음_날_환불은_환불된_날에_SALE_줄을_뒤집어_남기고_지난_정산은_그대로다() throws Exception {
+        run();
+        Map<String, Object> saleDay = fingerprint();
+        // 판매 뒤 수수료율이 바뀌어도 환불은 SALE 줄 값을 쓴다
+        jdbc.update("UPDATE organizer SET platform_fee_rate = 0.2000");
+        try {
+            run(NEXT, BatchStatus.COMPLETED);
+        } finally {
+            jdbc.update("UPDATE organizer SET platform_fee_rate = ELT(id, 0.0500, 0.0700, 0.1234)");
+        }
+
+        // 14(우리 기록 없음), 15(PG 취소 줄 없음), 20(SALE 줄 없음)은 차감하지 않는다
+        assertThat(refundedPayments(NEXT)).containsExactly(11L, 12L, 13L);
+        // 기획사 3(12.34%), 10,408원: 수수료 1,284.3472 → 1,284원
+        assertThat(line(11, "SALE")).isEqualTo(List.of(3L, 10_408L, 1_284L, 260L, 8_864L));
+        assertThat(line(11, "REFUND")).isEqualTo(List.of(3L, -10_408L, -1_284L, -260L, -8_864L));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlement_detail WHERE settle_date = ?", Long.class, NEXT))
+                .isEqualTo(3);
+
+        jdbc.update("DELETE FROM settlement_detail WHERE settle_date = ?", NEXT);
+        assertThat(fingerprint()).isEqualTo(saleDay);
+    }
+
+    @Test
+    void 환불_금액이_판매_금액과_다르면_데이터_오류다() {
+        assertThatThrownBy(() -> SettlementLine.refund(new RefundRow("pg_1", 1, 1, 9_000, 10_000, 10_000, 500, 250, 9_250), D))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("pg_1");
+        assertThatThrownBy(() -> SettlementLine.refund(new RefundRow("pg_1", 1, 1, 10_000, 9_000, 10_000, 500, 250, 9_250), D))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -177,7 +229,7 @@ class SettlementStepsTest {
             return result;
         }).when(settlementLineWriter).write(any());
 
-        Collection<StepExecution> failed = run(BatchStatus.FAILED);
+        Collection<StepExecution> failed = run(D, BatchStatus.FAILED);
 
         assertThat(failed).filteredOn(s -> s.getStepName().startsWith("saleDetailWorker:"))
                 .hasSize(8)
@@ -198,7 +250,9 @@ class SettlementStepsTest {
         Collection<StepExecution> restarted = run();
 
         assertThat(workers(restarted)).isEqualTo(Map.of("p3", 17L));
-        assertThat(written).isEqualTo(Map.of("p3", p3.subList(21, 38)));
+        // saleDetailStep이 실패해 못 돌았던 환불 Step도 이번에 돈다
+        assertThat(written).isEqualTo(Map.of("p3", p3.subList(21, 38),
+                "refundDetailStep", LongStream.rangeClosed(1, 10).mapToObj(SettlementStepsTest::txId).toList()));
         // 대사 Step은 정산과 달리 처음부터 다시 돌았다
         assertThat(restarted).extracting(StepExecution::getStepName).contains("pgFileLoadStep", "ourSideReconcileStep");
         assertThat(fingerprint()).isEqualTo(uninterrupted);
@@ -207,13 +261,13 @@ class SettlementStepsTest {
     // ---------------------------------------------------------------- 도우미
 
     Collection<StepExecution> run() throws Exception {
-        return run(BatchStatus.COMPLETED);
+        return run(D, BatchStatus.COMPLETED);
     }
 
     /** @SpringBatchTest는 JobExecution·StepExecution을 돌려주는 메서드를 테스트마다 스스로 부른다. 그래서 목록으로 돌려준다 */
-    Collection<StepExecution> run(BatchStatus expected) throws Exception {
+    Collection<StepExecution> run(LocalDate date, BatchStatus expected) throws Exception {
         JobExecution execution = jobs.startJob(
-                new JobParametersBuilder().addString("targetDate", D.toString()).toJobParameters());
+                new JobParametersBuilder().addString("targetDate", date.toString()).toJobParameters());
         assertThat(execution.getStatus()).isEqualTo(expected);
         return execution.getStepExecutions();
     }
@@ -238,10 +292,20 @@ class SettlementStepsTest {
 
     /** 기획사, gross, 플랫폼 수수료, PG 수수료, net */
     List<Long> line(long paymentId) {
+        return line(paymentId, "SALE");
+    }
+
+    List<Long> line(long paymentId, String type) {
         return jdbc.queryForObject("""
                 SELECT organizer_id, gross_amount, platform_fee, pg_fee, net_amount
-                  FROM settlement_detail WHERE payment_id = ? AND line_type = 'SALE'""",
-                (rs, i) -> List.of(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5)), paymentId);
+                  FROM settlement_detail WHERE payment_id = ? AND line_type = ?""",
+                (rs, i) -> List.of(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5)), paymentId, type);
+    }
+
+    List<Long> refundedPayments(LocalDate date) {
+        return jdbc.queryForList("""
+                SELECT payment_id FROM settlement_detail WHERE settle_date = ? AND line_type = 'REFUND'
+                 ORDER BY payment_id""", Long.class, date);
     }
 
     Map<String, Object> fingerprint() {
@@ -281,9 +345,13 @@ class SettlementStepsTest {
         jdbc.update("""
                 INSERT INTO payment (id, reservation_id, pg_tx_id, amount, status, approved_at, cancelled_at, created_at) %s
                 SELECT id, id, CONCAT('pg_20261130_', LPAD(id, 9, '0')), 10001 + id * 37,
-                       IF(id <= 10, 'CANCELLED', 'APPROVED'), '2026-11-30 10:00',
-                       IF(id <= 10, '2026-11-30 20:00', NULL), '2026-11-30 09:00'
+                       IF(id <= 15 OR id = 20, 'CANCELLED', 'APPROVED'), '2026-11-30 10:00',
+                       CASE WHEN id <= 10 THEN '2026-11-30 20:00' WHEN id <= 15 OR id = 20 THEN '2026-12-01 09:00' END, '2026-11-30 09:00'
                   FROM s""".formatted(ids));
+        jdbc.update("""
+                INSERT INTO refund (payment_id, amount, pg_refund_tx_id, reason, refunded_at)
+                SELECT id, amount, CONCAT('pgc_', id), '테스트', cancelled_at FROM payment
+                 WHERE cancelled_at IS NOT NULL AND id <> 14""");
     }
 
     static void writePgFile() throws IOException {
@@ -301,5 +369,11 @@ class SettlementStepsTest {
         Path dir = Path.of("build/test-settle-pg-files");
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("pg-transactions-" + D + ".csv"), out);
+        // 다음 날 파일에는 지난 결제의 취소 줄만 있다
+        StringBuilder next = new StringBuilder(PgFileLine.HEADER).append('\n');
+        for (long id : new long[] {11, 12, 13, 14, 20}) {
+            next.append("%s,CANCEL,pgc_%d,%d,%d,0,2026-12-01T09:00\n".formatted(txId(id), id, id, amount(id)));
+        }
+        Files.writeString(dir.resolve("pg-transactions-" + NEXT + ".csv"), next);
     }
 }

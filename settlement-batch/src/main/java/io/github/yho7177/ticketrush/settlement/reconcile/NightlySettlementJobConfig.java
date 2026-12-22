@@ -44,7 +44,7 @@ import org.springframework.transaction.PlatformTransactionManager;
  * JobParameter: targetDate=2026-11-30 (이것 하나. 같은 날짜 = 같은 JobInstance)
  *
  * pgFileLoadStep ─▶ pgSideReconcileStep(파티션 N개) ─▶ ourSideReconcileStep ─▶ 판정 Decider
- *                                                                              ├─ CONTINUE ─▶ saleDetailStep
+ *                                                                              ├─ CONTINUE ─▶ saleDetailStep ─▶ refundDetailStep
  *                                                                              └─ HALT(불일치 > 1%) ─▶ Job FAILED
  * </pre>
  * 적재·대사 세 Step은 모두 다시 실행해도 결과가 같다(멱등). 적재는 {@code ON DUPLICATE KEY UPDATE}, 대사 결과는
@@ -73,7 +73,8 @@ public class NightlySettlementJobConfig {
 
     @Bean
     Job nightlySettlementJob(Step pgFileLoadStep, Step pgSideReconcileStep, Step ourSideReconcileStep,
-                             ReconciliationDecider reconciliationDecider, Step saleDetailStep) {
+                             ReconciliationDecider reconciliationDecider, Step saleDetailStep,
+                             Step refundDetailStep) {
         return new JobBuilder(JOB_NAME, jobRepository)
                 .validator(NightlySettlementJobConfig::validate)
                 .start(pgFileLoadStep)
@@ -82,7 +83,7 @@ public class NightlySettlementJobConfig {
                 .next(reconciliationDecider)
                     .on(ReconciliationDecider.HALT.getName()).fail()
                 .from(reconciliationDecider)
-                    .on("*").to(saleDetailStep)
+                    .on("*").to(saleDetailStep).next(refundDetailStep)
                 .end()
                 .build();
     }

@@ -139,6 +139,63 @@ public class SettlementStepConfig {
         return row -> SettlementLine.sale(row, date);
     }
 
+    // ---------------------------------------------------------------- refundDetailStep
+
+    /**
+     * D일에 환불된 결제마다 REFUND 줄 하나. 판매한 날의 SALE 줄은 읽기만 한다.
+     * 하루 환불은 판매의 몇 %라 파티션으로 나누지 않는다.
+     */
+    @Bean
+    Step refundDetailStep(JdbcPagingItemReader<RefundRow> refundReader,
+                          ItemProcessor<RefundRow, SettlementLine> refundProcessor,
+                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter) {
+        return new StepBuilder("refundDetailStep", jobRepository)
+                .<RefundRow, SettlementLine>chunk(properties.chunkSize())
+                .reader(refundReader)
+                .processor(refundProcessor)
+                .writer(settlementLineWriter)
+                .transactionManager(transactionManager)
+                .build();
+    }
+
+    /**
+     * D일 PG 파일의 취소 줄 중 우리 refund 기록과 SALE 줄이 모두 있는 것만 읽는다(ADR 0027).
+     * 한쪽만 있는 환불은 여기서 빠진다.
+     */
+    @Bean
+    @StepScope
+    JdbcPagingItemReader<RefundRow> refundReader(@Value("#{jobParameters['targetDate']}") String targetDate) throws Exception {
+        MySqlPagingQueryProvider query = new MySqlPagingQueryProvider();
+        query.setSelectClause("""
+                STRAIGHT_JOIN t.pg_tx_id, s.payment_id, s.organizer_id, r.amount, t.amount,
+                s.gross_amount, s.platform_fee, s.pg_fee, s.net_amount""");
+        query.setFromClause("""
+                pg_transaction t
+                JOIN refund r ON r.pg_refund_tx_id = t.cancel_tx_id
+                JOIN settlement_detail s
+                  ON s.pg_tx_id = t.pg_tx_id AND s.line_type = 'SALE' AND s.payment_id = r.payment_id""");
+        query.setWhereClause("t.settle_date = :date AND t.tx_type = 'CANCEL'");
+        query.setSortKeys(Map.of("t.pg_tx_id", Order.ASCENDING));
+        return new JdbcPagingItemReaderBuilder<RefundRow>()
+                .name("refundReader")
+                .dataSource(dataSource)
+                .queryProvider(query)
+                .parameterValues(Map.of("date", LocalDate.parse(targetDate)))
+                .pageSize(properties.chunkSize())
+                .rowMapper((rs, i) -> new RefundRow(rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getLong(4),
+                        rs.getLong(5), rs.getLong(6), rs.getLong(7), rs.getLong(8), rs.getLong(9)))
+                .build();
+    }
+
+    @Bean
+    @StepScope
+    ItemProcessor<RefundRow, SettlementLine> refundProcessor(@Value("#{jobParameters['targetDate']}") String targetDate) {
+        LocalDate date = LocalDate.parse(targetDate);
+        return row -> SettlementLine.refund(row, date);
+    }
+
+    // ---------------------------------------------------------------- 공용 Writer
+
     /**
      * 거래·종류당 한 줄(PK (pg_tx_id, line_type)). 같은 날짜를 다시 돌리면 덮어쓰고,
      * 다른 날짜에 이미 정산된 줄은 건드리지 않는다(ADR 0030).

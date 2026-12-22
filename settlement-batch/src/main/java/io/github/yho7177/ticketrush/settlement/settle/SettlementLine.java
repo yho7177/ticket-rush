@@ -22,4 +22,18 @@ public record SettlementLine(LocalDate settleDate, String pgTxId, long organizer
         return new SettlementLine(settleDate, row.pgTxId(), row.organizerId(), row.paymentId(),
                 SettlementLineType.SALE, row.amount(), platformFee, row.pgFee(), net);
     }
+
+    /**
+     * 환불 줄. 수수료율을 다시 읽지 않고 SALE 줄의 부호만 바꾼다(ADR 0026).
+     *
+     * @throws IllegalArgumentException 환불·취소 금액이 판매 금액과 다르면(데이터 오류). 부분 환불은 없다
+     */
+    static SettlementLine refund(RefundRow row, LocalDate settleDate) {
+        if (row.refundAmount() != row.saleGross() || row.cancelAmount() != row.saleGross()) {
+            throw new IllegalArgumentException("환불 금액이 판매 금액과 다릅니다: %s 판매 %d, 환불 %d, PG 취소 %d".formatted(
+                    row.pgTxId(), row.saleGross(), row.refundAmount(), row.cancelAmount()));
+        }
+        return new SettlementLine(settleDate, row.pgTxId(), row.organizerId(), row.paymentId(),
+                SettlementLineType.REFUND, -row.saleGross(), -row.salePlatformFee(), -row.salePgFee(), -row.saleNet());
+    }
 }

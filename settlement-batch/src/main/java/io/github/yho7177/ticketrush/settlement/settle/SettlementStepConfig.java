@@ -1,11 +1,14 @@
 package io.github.yho7177.ticketrush.settlement.settle;
 
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.Map;
 
 import javax.sql.DataSource;
 
+import io.github.yho7177.ticketrush.settlement.reconcile.PgTxIdRangePartitioner;
 import org.springframework.batch.core.configuration.annotation.StepScope;
+import org.springframework.batch.core.partition.Partitioner;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.builder.StepBuilder;
@@ -19,6 +22,8 @@ import org.springframework.batch.infrastructure.item.database.support.MySqlPagin
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 
 /**
@@ -45,11 +50,35 @@ public class SettlementStepConfig {
 
     // ---------------------------------------------------------------- saleDetailStep
 
-    /** 대사 결과가 MATCHED인 거래마다 SALE 줄 하나 */
+    /**
+     * 대사 결과가 MATCHED인 거래마다 SALE 줄 하나. 거래 번호 구간 N개를 동시에 처리한다.
+     * 재시작하면 끝난 파티션은 건너뛰고, 실패한 파티션만 저장된 구간과 위치에서 이어 간다.
+     */
     @Bean
-    Step saleDetailStep(JdbcPagingItemReader<SaleRow> saleReader, ItemProcessor<SaleRow, SettlementLine> saleProcessor,
-                        JdbcBatchItemWriter<SettlementLine> settlementLineWriter) {
+    Step saleDetailStep(Step saleDetailWorker, Partitioner salePartitioner) {
+        SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor("settle-");
+        executor.setVirtualThreads(true);
+        executor.setConcurrencyLimit(properties.gridSize());
         return new StepBuilder("saleDetailStep", jobRepository)
+                .partitioner("saleDetailWorker", salePartitioner)
+                .step(saleDetailWorker)
+                .gridSize(properties.gridSize())
+                .taskExecutor(executor)
+                .build();
+    }
+
+    /** 이름을 p0~p7로 고정한다. 실행마다 바꾸면 재시작 때 이어 할 수 없다(ADR 0029) */
+    @Bean
+    @StepScope
+    Partitioner salePartitioner(@Value("#{jobParameters['targetDate']}") String targetDate) {
+        return new PgTxIdRangePartitioner(new JdbcTemplate(dataSource),
+                "reconciliation_result WHERE settle_date = ? AND result_type = 'MATCHED'", LocalDate.parse(targetDate), "");
+    }
+
+    @Bean
+    Step saleDetailWorker(JdbcPagingItemReader<SaleRow> saleReader, ItemProcessor<SaleRow, SettlementLine> saleProcessor,
+                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter) {
+        return new StepBuilder("saleDetailWorker", jobRepository)
                 .<SaleRow, SettlementLine>chunk(properties.chunkSize())
                 .reader(saleReader)
                 .processor(saleProcessor)
@@ -65,7 +94,10 @@ public class SettlementStepConfig {
      */
     @Bean
     @StepScope
-    JdbcPagingItemReader<SaleRow> saleReader(@Value("#{jobParameters['targetDate']}") String targetDate) throws Exception {
+    JdbcPagingItemReader<SaleRow> saleReader(
+            @Value("#{jobParameters['targetDate']}") String targetDate,
+            @Value("#{stepExecutionContext['fromPgTxId']}") String from,
+            @Value("#{stepExecutionContext['toPgTxId']}") String to) throws Exception {
         MySqlPagingQueryProvider query = new MySqlPagingQueryProvider();
         query.setSelectClause("""
                 STRAIGHT_JOIN r.pg_tx_id, r.payment_id, e.organizer_id, p.amount, o.platform_fee_rate, t.pg_fee""");
@@ -77,13 +109,23 @@ public class SettlementStepConfig {
                 JOIN reservation v ON v.id = p.reservation_id
                 JOIN event e ON e.id = v.event_id
                 JOIN organizer o ON o.id = e.organizer_id""");
-        query.setWhereClause("r.settle_date = :date AND r.result_type = 'MATCHED'");
+        String where = "r.settle_date = :date AND r.result_type = 'MATCHED'";
+        Map<String, Object> parameters = new HashMap<>(Map.of("date", LocalDate.parse(targetDate)));
+        if (from != null) {
+            where += " AND r.pg_tx_id >= :from";
+            parameters.put("from", from);
+        }
+        if (to != null) {
+            where += " AND r.pg_tx_id < :to";
+            parameters.put("to", to);
+        }
+        query.setWhereClause(where);
         query.setSortKeys(Map.of("r.pg_tx_id", Order.ASCENDING));
         return new JdbcPagingItemReaderBuilder<SaleRow>()
                 .name("saleReader")
                 .dataSource(dataSource)
                 .queryProvider(query)
-                .parameterValues(Map.of("date", LocalDate.parse(targetDate)))
+                .parameterValues(parameters)
                 .pageSize(properties.chunkSize())
                 .rowMapper((rs, i) -> new SaleRow(rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getLong(4),
                         rs.getBigDecimal(5), rs.getLong(6)))

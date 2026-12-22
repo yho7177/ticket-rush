@@ -41,3 +41,4 @@ reconciliation:
 # nightlySettlementJob 정산(7단계)
 settlement:
   chunk-size: 5000
+  grid-size: 8

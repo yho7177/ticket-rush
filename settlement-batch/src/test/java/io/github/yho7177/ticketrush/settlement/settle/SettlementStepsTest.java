@@ -1,6 +1,8 @@
 package io.github.yho7177.ticketrush.settlement.settle;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -9,6 +11,10 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import io.github.yho7177.ticketrush.settlement.reconcile.PgFileLine;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,7 +23,10 @@ import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.JobExecution;
 import org.springframework.batch.core.job.parameters.JobParametersBuilder;
+import org.springframework.batch.core.scope.context.StepSynchronizationManager;
 import org.springframework.batch.core.step.StepExecution;
+import org.springframework.batch.infrastructure.item.Chunk;
+import org.springframework.batch.infrastructure.item.database.JdbcBatchItemWriter;
 import org.springframework.batch.test.JobOperatorTestUtils;
 import org.springframework.batch.test.JobRepositoryTestUtils;
 import org.springframework.batch.test.context.SpringBatchTest;
@@ -26,6 +35,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
@@ -43,8 +53,8 @@ import org.testcontainers.mysql.MySQLContainer;
 @SpringBatchTest
 @SpringBootTest(properties = {
         "reconciliation.pg-files-dir=build/test-settle-pg-files",
-        // 298건이 여러 페이지에 걸치고 마지막 페이지가 꽉 차지 않게 한다
-        "settlement.chunk-size=50",
+        // 298건 = 파티션 8개 × 37~38건, 파티션마다 6청크이고 마지막 청크는 꽉 차지 않는다
+        "settlement.chunk-size=7",
 })
 @Testcontainers(disabledWithoutDocker = true)
 class SettlementStepsTest {
@@ -64,6 +74,8 @@ class SettlementStepsTest {
     JobRepositoryTestUtils jobRepositoryTestUtils;
     @Autowired
     JdbcTemplate jdbc;
+    @MockitoSpyBean
+    JdbcBatchItemWriter<SettlementLine> settlementLineWriter;
 
     @BeforeEach
     void setUp(@Autowired @Qualifier("nightlySettlementJob") Job job) throws IOException {
@@ -137,14 +149,91 @@ class SettlementStepsTest {
                 .isEqualTo(MATCHED - 1);
     }
 
+    @Test
+    void 파티션_8개가_거래를_겹치지_않게_나눠_읽는다() throws Exception {
+        Map<String, Long> reads = workers(run());
+
+        assertThat(reads).containsExactlyInAnyOrderEntriesOf(Map.of("p0", 37L, "p1", 37L, "p2", 37L, "p3", 38L,
+                "p4", 37L, "p5", 37L, "p6", 37L, "p7", 38L));
+    }
+
+    @Test
+    void p3가_3번째_청크_뒤에_죽으면_재시작은_p3만_4번째_청크부터_이어_하고_결과가_같다() throws Exception {
+        run();
+        Map<String, Object> uninterrupted = fingerprint();
+        List<String> p3 = jdbc.queryForList("""
+                SELECT pg_tx_id FROM reconciliation_result WHERE settle_date = ? AND result_type = 'MATCHED'
+                 ORDER BY pg_tx_id LIMIT 38 OFFSET 111""", String.class, D);
+        jobRepositoryTestUtils.removeJobExecutions();
+        jdbc.execute("TRUNCATE TABLE settlement_detail");
+
+        // 4번째 청크의 INSERT까지 끝난 뒤 커밋 전에 죽는다
+        AtomicInteger p3Chunks = new AtomicInteger();
+        doAnswer(call -> {
+            Object result = call.callRealMethod();
+            if (partition().equals("p3") && p3Chunks.incrementAndGet() == 4) {
+                throw new IllegalStateException("p3 강제 종료");
+            }
+            return result;
+        }).when(settlementLineWriter).write(any());
+
+        Collection<StepExecution> failed = run(BatchStatus.FAILED);
+
+        assertThat(failed).filteredOn(s -> s.getStepName().startsWith("saleDetailWorker:"))
+                .hasSize(8)
+                .allSatisfy(s -> assertThat(s.getStatus()).as(s.getStepName()).isEqualTo(
+                        s.getStepName().endsWith(":p3") ? BatchStatus.FAILED : BatchStatus.COMPLETED));
+        // p3는 3청크(21건)만 커밋됐고, 4번째 청크의 7건은 롤백됐다
+        assertThat(savedIn(p3)).containsExactlyElementsOf(p3.subList(0, 21));
+        assertThat(fingerprint().get("line_count")).isEqualTo(MATCHED - 17);
+
+        // 재시작: 어느 파티션이 어떤 거래를 썼는지 모두 기록한다
+        Map<String, List<String>> written = new ConcurrentHashMap<>();
+        doAnswer(call -> {
+            Chunk<SettlementLine> chunk = call.getArgument(0);
+            chunk.forEach(line -> written.computeIfAbsent(partition(), k -> new CopyOnWriteArrayList<>()).add(line.pgTxId()));
+            return call.callRealMethod();
+        }).when(settlementLineWriter).write(any());
+
+        Collection<StepExecution> restarted = run();
+
+        assertThat(workers(restarted)).isEqualTo(Map.of("p3", 17L));
+        assertThat(written).isEqualTo(Map.of("p3", p3.subList(21, 38)));
+        // 대사 Step은 정산과 달리 처음부터 다시 돌았다
+        assertThat(restarted).extracting(StepExecution::getStepName).contains("pgFileLoadStep", "ourSideReconcileStep");
+        assertThat(fingerprint()).isEqualTo(uninterrupted);
+    }
+
     // ---------------------------------------------------------------- 도우미
 
-    /** @SpringBatchTest는 JobExecution·StepExecution을 돌려주는 메서드를 테스트마다 스스로 부른다. 그래서 목록으로 돌려준다 */
     Collection<StepExecution> run() throws Exception {
+        return run(BatchStatus.COMPLETED);
+    }
+
+    /** @SpringBatchTest는 JobExecution·StepExecution을 돌려주는 메서드를 테스트마다 스스로 부른다. 그래서 목록으로 돌려준다 */
+    Collection<StepExecution> run(BatchStatus expected) throws Exception {
         JobExecution execution = jobs.startJob(
                 new JobParametersBuilder().addString("targetDate", D.toString()).toJobParameters());
-        assertThat(execution.getStatus()).isEqualTo(BatchStatus.COMPLETED);
+        assertThat(execution.getStatus()).isEqualTo(expected);
         return execution.getStepExecutions();
+    }
+
+    /** 이번 실행에서 돈 saleDetailStep 파티션별 읽은 건수 */
+    static Map<String, Long> workers(Collection<StepExecution> steps) {
+        return steps.stream().filter(s -> s.getStepName().startsWith("saleDetailWorker:"))
+                .collect(Collectors.toMap(s -> s.getStepName().substring("saleDetailWorker:".length()),
+                        StepExecution::getReadCount));
+    }
+
+    /** 지금 스레드가 돌리는 파티션 이름 */
+    static String partition() {
+        String step = StepSynchronizationManager.getContext().getStepName();
+        return step.substring(step.indexOf(':') + 1);
+    }
+
+    List<String> savedIn(List<String> pgTxIds) {
+        return jdbc.queryForList("SELECT pg_tx_id FROM settlement_detail WHERE pg_tx_id BETWEEN ? AND ? ORDER BY pg_tx_id",
+                String.class, pgTxIds.getFirst(), pgTxIds.getLast());
     }
 
     /** 기획사, gross, 플랫폼 수수료, PG 수수료, net */

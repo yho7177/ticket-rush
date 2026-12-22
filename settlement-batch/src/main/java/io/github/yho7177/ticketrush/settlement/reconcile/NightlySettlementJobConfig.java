@@ -6,16 +6,12 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
@@ -26,7 +22,6 @@ import org.springframework.batch.core.partition.Partitioner;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.builder.StepBuilder;
-import org.springframework.batch.infrastructure.item.ExecutionContext;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
 import org.springframework.batch.infrastructure.item.database.JdbcBatchItemWriter;
 import org.springframework.batch.infrastructure.item.database.JdbcCursorItemReader;
@@ -62,8 +57,6 @@ public class NightlySettlementJobConfig {
 
     public static final String JOB_NAME = "nightlySettlementJob";
     public static final String TARGET_DATE = "targetDate";
-
-    private static final Logger log = LoggerFactory.getLogger(NightlySettlementJobConfig.class);
 
     private final JobRepository jobRepository;
     private final PlatformTransactionManager transactionManager;
@@ -217,8 +210,8 @@ public class NightlySettlementJobConfig {
     }
 
     /**
-     * PG 승인 줄을 거래 번호(pg_tx_id) 순으로 gridSize등분한다. 파티션 i는 [from, to) 구간을 맡는다(첫 구간은 from 없음,
-     * 마지막 구간은 to 없음). 결과 테이블의 PK가 (settle_date, pg_tx_id)라서 파티션마다 PK의 서로 다른 구간에 순서대로 쓴다.
+     * PG 승인 줄을 거래 번호(pg_tx_id) 구간으로 나눈다. 결과 테이블의 PK가 (settle_date, pg_tx_id)라서
+     * 파티션마다 PK의 서로 다른 구간에 순서대로 쓴다.
      * id 구간으로 나누면 파일 순서(승인 시각 순)라 네 파티션이 PK 전체에 흩어져 쓴다.
      * <p>
      * 파티션 이름에 JobExecution id를 붙인다. 이름이 같으면 재시작 때 Spring Batch가 지난 실행의 파티션 컨텍스트
@@ -228,34 +221,9 @@ public class NightlySettlementJobConfig {
     @StepScope
     Partitioner pgSidePartitioner(@Value("#{jobParameters['targetDate']}") String targetDate,
                                   @Value("#{stepExecution.jobExecutionId}") long jobExecutionId) {
-        LocalDate date = LocalDate.parse(targetDate);
-        return gridSize -> {
-            JdbcTemplate jdbc = new JdbcTemplate(dataSource);
-            long count = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM pg_transaction WHERE settle_date = ? AND tx_type = 'APPROVE'", Long.class, date);
-            // 경계 = i × count / gridSize 번째 거래 번호. UNIQUE(settle_date, pg_tx_id, tx_type) 인덱스만 훑는다
-            String[] bounds = new String[gridSize + 1];
-            for (int i = 1; i < gridSize; i++) {
-                List<String> found = jdbc.queryForList("""
-                        SELECT pg_tx_id FROM pg_transaction WHERE settle_date = ? AND tx_type = 'APPROVE'
-                         ORDER BY pg_tx_id LIMIT 1 OFFSET ?""", String.class, date, i * count / gridSize);
-                bounds[i] = found.isEmpty() ? null : found.getFirst();
-            }
-            Map<String, ExecutionContext> partitions = new HashMap<>();
-            for (int i = 0; i < gridSize; i++) {
-                ExecutionContext context = new ExecutionContext();
-                if (bounds[i] != null) {
-                    context.putString("fromPgTxId", bounds[i]);
-                }
-                if (bounds[i + 1] != null) {
-                    context.putString("toPgTxId", bounds[i + 1]);
-                }
-                partitions.put("e%d-p%d".formatted(jobExecutionId, i), context);
-            }
-            log.info("pgSideReconcileStep 파티션 {}개, PG 승인 줄 {}건, 경계 {}", gridSize, count,
-                    java.util.Arrays.toString(bounds));
-            return partitions;
-        };
+        return new PgTxIdRangePartitioner(new JdbcTemplate(dataSource),
+                "pg_transaction WHERE settle_date = ? AND tx_type = 'APPROVE'", LocalDate.parse(targetDate),
+                "e%d-".formatted(jobExecutionId));
     }
 
     @Bean

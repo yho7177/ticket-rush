@@ -41,4 +41,6 @@ reconciliation:
 # nightlySettlementJob 정산(7단계)
 settlement:
   chunk-size: 5000
+  # 커넥션 풀(기본 10)은 이 값보다 커야 한다. skip을 기록할 때 커넥션을 하나 더 쓴다(ADR 0031)
   grid-size: 8
+  skip-limit: 100

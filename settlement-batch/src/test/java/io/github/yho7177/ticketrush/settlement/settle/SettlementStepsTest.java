@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,6 +41,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -95,10 +98,7 @@ class SettlementStepsTest {
     @BeforeEach
     void setUp(@Autowired @Qualifier("nightlySettlementJob") Job job) throws IOException {
         jobs.setJob(job);
-        jobRepositoryTestUtils.removeJobExecutions();
-        for (String table : List.of("settlement", "settlement_detail", "reconciliation_result", "pg_transaction")) {
-            jdbc.execute("TRUNCATE TABLE " + table);
-        }
+        clear();
         if (jdbc.queryForObject("SELECT COUNT(*) FROM payment", Long.class) == 0) {
             seed();
         }
@@ -275,11 +275,76 @@ class SettlementStepsTest {
     }
 
     @Test
+    void 데이터_오류_거래만_건너뛰고_기록한다() throws Exception {
+        writePgFile(Set.of(50L));   // PG 수수료가 결제금액보다 크다
+
+        run();
+
+        assertThat(skips()).containsExactly("saleDetailWorker " + txId(50) + " PROCESS SettlementDataException");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlement_detail WHERE payment_id = 50", Long.class)).isZero();
+        assertThat(fingerprint().get("line_count")).isEqualTo(MATCHED - 1 + SAME_DAY_REFUNDS);
+    }
+
+    @Test
+    void 쓰기에서_데이터_오류가_나면_같은_청크의_나머지는_저장된다() throws Exception {
+        doAnswer(call -> {
+            Chunk<SettlementLine> chunk = call.getArgument(0);
+            if (chunk.getItems().stream().anyMatch(line -> line.paymentId() == 77)) {
+                throw new DataIntegrityViolationException("일부러 낸 제약 위반");
+            }
+            return call.callRealMethod();
+        }).when(settlementLineWriter).write(any());
+
+        run();
+
+        assertThat(skips()).containsExactly("saleDetailWorker " + txId(77) + " WRITE DataIntegrityViolationException");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlement_detail WHERE payment_id = 77", Long.class)).isZero();
+        assertThat(fingerprint().get("line_count")).isEqualTo(MATCHED - 1 + SAME_DAY_REFUNDS);
+    }
+
+    @Test
+    void skip은_파티션을_합쳐_100건까지_되고_101건이면_Job이_실패한다() throws Exception {
+        writePgFile(LongStream.rangeClosed(101, 200).boxed().collect(Collectors.toSet()));
+        run();
+        assertThat(skips()).hasSize(100);
+        assertThat(fingerprint().get("line_count")).isEqualTo(MATCHED - 100 + SAME_DAY_REFUNDS);
+
+        clear();
+        writePgFile(LongStream.rangeClosed(101, 201).boxed().collect(Collectors.toSet()));
+        run(D, BatchStatus.FAILED);
+        assertThat(skips()).hasSize(100);
+
+        // 재시작해도 이미 기록된 거래를 새로 세지 않고, 101번째에서 다시 실패한다
+        run(D, BatchStatus.FAILED);
+        assertThat(skips()).hasSize(100);
+    }
+
+    @Test
+    void 일시_오류는_3번까지_다시_하고_결과가_같다() throws Exception {
+        run();
+        Map<String, Object> expected = fingerprint();
+
+        clear();
+        AtomicInteger failures = deadlocksInP2(3);
+        run();
+        assertThat(failures).hasValue(3);
+        assertThat(fingerprint()).isEqualTo(expected);
+        assertThat(skips()).isEmpty();
+
+        clear();
+        deadlocksInP2(4);
+        Collection<StepExecution> failed = run(D, BatchStatus.FAILED);
+        assertThat(failed).filteredOn(s -> s.getStepName().equals("saleDetailWorker:p2"))
+                .allSatisfy(s -> assertThat(s.getStatus()).isEqualTo(BatchStatus.FAILED));
+        assertThat(skips()).isEmpty();
+    }
+
+    @Test
     void 환불_금액이_판매_금액과_다르면_데이터_오류다() {
         assertThatThrownBy(() -> SettlementLine.refund(new RefundRow("pg_1", 1, 1, 9_000, 10_000, 10_000, 500, 250, 9_250), D))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("pg_1");
+                .isInstanceOf(SettlementDataException.class).hasMessageContaining("9000");
         assertThatThrownBy(() -> SettlementLine.refund(new RefundRow("pg_1", 1, 1, 10_000, 9_000, 10_000, 500, 250, 9_250), D))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(SettlementDataException.class);
     }
 
     @Test
@@ -406,6 +471,35 @@ class SettlementStepsTest {
                   FROM settlement_detail""");
     }
 
+    /** p2의 쓰기를 앞에서부터 n번 실패시킨다. MySQL 데드락처럼 이미 쓴 것까지 트랜잭션 전체를 롤백한 뒤 예외를 낸다 */
+    AtomicInteger deadlocksInP2(int n) throws Exception {
+        AtomicInteger failures = new AtomicInteger();
+        doAnswer(call -> {
+            Object result = call.callRealMethod();
+            if (partition().equals("p2") && failures.get() < n) {
+                failures.incrementAndGet();
+                jdbc.execute("ROLLBACK");
+                throw new CannotAcquireLockException("일부러 낸 데드락");
+            }
+            return result;
+        }).when(settlementLineWriter).write(any());
+        return failures;
+    }
+
+    List<String> skips() {
+        return jdbc.queryForList("""
+                SELECT CONCAT_WS(' ', step_name, item_key, phase, error_type) FROM batch_skip_log
+                 WHERE settle_date = ? ORDER BY item_key""", String.class, D);
+    }
+
+    /** 결과와 Batch 기록을 지워 처음 상태로 만든다 */
+    void clear() {
+        jobRepositoryTestUtils.removeJobExecutions();
+        for (String table : List.of("batch_skip_log", "settlement", "settlement_detail", "reconciliation_result", "pg_transaction")) {
+            jdbc.execute("TRUNCATE TABLE " + table);
+        }
+    }
+
     static String txId(long id) {
         return "pg_20261130_%09d".formatted(id);
     }
@@ -445,13 +539,19 @@ class SettlementStepsTest {
     }
 
     static void writePgFile() throws IOException {
+        writePgFile(Set.of());
+    }
+
+    /** badFee에 든 결제는 PG 수수료를 결제금액보다 크게 쓴다 */
+    static void writePgFile(Set<Long> badFee) throws IOException {
         StringBuilder out = new StringBuilder(PgFileLine.HEADER).append('\n');
         for (long id = 1; id <= PAYMENTS; id++) {
             if (id == 21) {
                 continue;
             }
             long pgAmount = amount(id) + (id == 20 ? 100 : 0);
-            out.append("%s,APPROVE,,%d,%d,%d,2026-11-30T10:00\n".formatted(txId(id), id, pgAmount, pgAmount * 25 / 1000));
+            out.append("%s,APPROVE,,%d,%d,%d,2026-11-30T10:00\n".formatted(txId(id), id, pgAmount,
+                    badFee.contains(id) ? pgAmount + 1 : pgAmount * 25 / 1000));
             if (id <= 10) {
                 out.append("%s,CANCEL,pgc_%d,%d,%d,0,2026-11-30T20:00\n".formatted(txId(id), id, id, pgAmount));
             }

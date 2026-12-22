@@ -1,5 +1,6 @@
 package io.github.yho7177.ticketrush.settlement.settle;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.Map;
@@ -25,7 +26,9 @@ import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.retry.RetryPolicy;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -39,6 +42,12 @@ import org.springframework.transaction.PlatformTransactionManager;
 public class SettlementStepConfig {
 
     private static final Logger log = LoggerFactory.getLogger(SettlementStepConfig.class);
+
+    /** 데드락·락 대기 시간 초과만 3번 다시 한다(200ms, 400ms, 800ms 뒤) */
+    private static final RetryPolicy TRANSIENT_ERRORS = RetryPolicy.builder()
+            .includes(TransientDataAccessException.class)
+            .maxRetries(3).delay(Duration.ofMillis(200)).multiplier(2)
+            .build();
 
     private final JobRepository jobRepository;
     private final PlatformTransactionManager transactionManager;
@@ -82,13 +91,17 @@ public class SettlementStepConfig {
 
     @Bean
     Step saleDetailWorker(JdbcPagingItemReader<SaleRow> saleReader, ItemProcessor<SaleRow, SettlementLine> saleProcessor,
-                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter) {
+                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter, SettlementSkips settlementSkips) {
         return new StepBuilder("saleDetailWorker", jobRepository)
                 .<SaleRow, SettlementLine>chunk(properties.chunkSize())
                 .reader(saleReader)
                 .processor(saleProcessor)
                 .writer(settlementLineWriter)
                 .transactionManager(transactionManager)
+                .faultTolerant()
+                .retryPolicy(TRANSIENT_ERRORS)
+                .skipPolicy(settlementSkips)
+                .skipListener(settlementSkips)
                 .build();
     }
 
@@ -153,13 +166,17 @@ public class SettlementStepConfig {
     @Bean
     Step refundDetailStep(JdbcPagingItemReader<RefundRow> refundReader,
                           ItemProcessor<RefundRow, SettlementLine> refundProcessor,
-                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter) {
+                          JdbcBatchItemWriter<SettlementLine> settlementLineWriter, SettlementSkips settlementSkips) {
         return new StepBuilder("refundDetailStep", jobRepository)
                 .<RefundRow, SettlementLine>chunk(properties.chunkSize())
                 .reader(refundReader)
                 .processor(refundProcessor)
                 .writer(settlementLineWriter)
                 .transactionManager(transactionManager)
+                .faultTolerant()
+                .retryPolicy(TRANSIENT_ERRORS)
+                .skipPolicy(settlementSkips)
+                .skipListener(settlementSkips)
                 .build();
     }
 

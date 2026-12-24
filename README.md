@@ -1,46 +1,84 @@
 # ticket-rush
 
-선착순 티켓 예매부터 결제·환불, 다음 날 대사·정산까지 이어지는 흐름을 Spring Boot 4 · Java 25 멀티모듈로 구현한 프로젝트입니다.
-"판매 시작 순간 1만 명이 몰려도 한 장도 더 팔지 않는다", "결제 응답이 끊기거나 웹훅이 두 번 와도 돈과 좌석이 어긋나지 않는다"를 목표로 하고, 모든 주장을 테스트와 부하 측정으로 확인합니다.
+**1만 명이 한꺼번에 몰려도 한 장도 더 팔지 않고, 300만 건의 결제를 다음 날 1원까지 맞춰 정산하는 티켓 예매 백엔드입니다.**
+
+선착순 예매 → 결제·환불 → PG 대사 → 기획사 정산으로 이어지는 흐름을 Spring Boot 4 · Java 25 멀티모듈로 구현하고, 결과를 테스트와 부하 측정으로 확인했습니다.
 
 ## 핵심 결과
 
-| 주제 | 결과 | 근거 |
+1. **선착순 예매:** 1만 명이 재고 1,000장에 동시에 몰리는 측정 60회에서 초과 판매와 중복 예매가 **0건**이었습니다. 재고 차감 전략 5개를 비교해, 병목이 앱 CPU일 때는 전략 차이가 거의 없고 MySQL로 옮겨간 뒤에야 Redis Lua가 조건부 UPDATE보다 **38%** 빠르다는 것을 확인했습니다.
+2. **결제 정합성:** 거절 5% · 응답 타임아웃 3% · 웹훅 중복 10%인 가짜 PG로 10분 동안 부하를 준 뒤, 재고·예매·결제·환불·PG 기록 검증 **14개가 모두 일치**했습니다.
+3. **대사와 정산:** 300만 건을 **4분 24초**에 처리합니다. 심어 둔 불일치 3,235건을 **100%** 찾았고, 도중에 강제 종료해도 남은 거래만 이어서 처리해 같은 결과가 나왔습니다.
+
+## 아키텍처
+
+```mermaid
+flowchart LR
+    user["사용자 · k6"] -->|"예매 · 결제 · 환불"| api["ticketing-api<br/>:8080"]
+    api -->|"중복 확인 · 재고 차감 (Lua)"| redis[("Redis 7")]
+    api -->|"조건부 UPDATE<br/>UNIQUE · CHECK"| mysql[("MySQL 8.4")]
+    api -->|"승인 · 조회 · 취소"| pg["mock-pg<br/>:8081"]
+    pg -.->|"웹훅 (중복 · 지연)"| api
+    pg -->|"날짜별 거래 CSV"| batch["settlement-batch<br/>:8082"]
+    batch -->|"대사 · 정산 · 이월"| mysql
+    admin["운영자"] -->|"재시작 · 확정 · 지급 표시"| batch
+    prom["Prometheus · Grafana"] -.->|"지표 수집"| api
+    prom -.-> pg
+    prom -.-> batch
+```
+
+| 모듈 | 역할 |
+|---|---|
+| `ticketing-api` | 공연·예매·결제·환불 API, 재고 차감 전략 5개, 만료·결제 복구 스케줄러 |
+| `mock-pg` | 지연·타임아웃·중복 웹훅을 일부러 일으키는 가짜 PG. 불일치를 섞은 거래 파일과 정답지도 만든다 |
+| `settlement-batch` | 매일 02:00 야간 Job(적재 → 양방향 대사 → 판정 → 정산 → 리포트), 정산 확정·이월 API, 300만 건 데이터 생성 |
+| `domain-core` | 상태 enum, 수수료 계산, Flyway 마이그레이션 |
+
+기술: Spring Boot 4.1, Spring Batch, Java 25(가상 스레드), MySQL 8.4, Redis 7(Lua, Redisson), Flyway, Testcontainers, k6, Prometheus, Grafana, GitHub Actions
+
+## 무엇을 왜 이렇게 했나
+
+| 문제 | 선택 | 이유 |
 |---|---|---|
-| 재고 차감 전략 5개 비교 | 1만 명 × 재고 1,000장, 전략·조건별 30회 측정에서 초과 판매·중복 예매 0건. 앱 2코어에서는 전략 차이가 거의 없고(앱 CPU가 상한), 앱 4코어에서 병목이 MySQL로 옮겨가자 Redis Lua가 1,032 TPS로 조건부 UPDATE(747)보다 38% 빨랐다 | [측정](docs/measurements/stock-strategies.md), [ADR 0011](docs/decisions/0011-two-layer-stock-defense.md) |
-| 결제·환불·만료 정합성 | 거절 5%·응답 타임아웃 3%·웹훅 중복 10%인 가짜 PG를 상대로 10분 지속 부하(9,000명). DB 재고·Redis 재고·예매·결제·환불·PG 거래 파일 검증 14개 모두 일치 | [측정](docs/measurements/payment-sustained.md), [ADR 0015](docs/decisions/0015-payment-flow.md) |
-| 중복 요청 | 응답과 웹훅이 함께 와도 조건부 UPDATE로 한 번만 반영(웹훅 3,687건 무시), 같은 Idempotency-Key 동시 요청은 PG를 한 번만 호출 | [ADR 0017](docs/decisions/0017-idempotency-filter.md) |
-| 정산용 데이터 300만 건 | 하루치(회원 100만, 예매·결제 300만, 환불 3%)와 불일치를 섞은 PG 거래 파일을 Spring Batch로 생성. 같은 시드 2회 결과가 행 체크섬·파일 해시까지 같다. 45분 걸리던 생성을 한 가지씩 바꿔 원인(회원 FK 조회 + 보조 인덱스가 128MB 버퍼 풀을 두고 다툼)을 가려 7분 안팎으로 줄였다 | [측정](docs/measurements/data-generation.md), [ADR 0022](docs/decisions/0022-buffer-pool-and-generation-fk.md) |
-| 대사 300만 건 | PG 파일 307만 줄을 적재해 양방향 대사. 심어 둔 불일치 3,235건(금액 1,491 · PG에 없음 885 · 우리에 없음 565 · 상태 294)을 정답지와 100% 같게 찾았다. Job 약 2분(청크 5,000, 로드맵의 1,000보다 적재 24% 빠름을 번갈아 7회 측정으로 확인하고 바꿈), 같은 날짜는 재실행 거절, 메타를 지우고 다시 돌려도 결과 300만 행 체크섬이 같다. 불일치가 1%를 넘으면 정산 전에 FAILED로 멈추고 알림 | [측정](docs/measurements/reconciliation.md), [ADR 0023](docs/decisions/0023-reconciliation-job.md), [ADR 0024](docs/decisions/0024-reconciliation-halt-and-restart.md), [ADR 0025](docs/decisions/0025-reconciliation-chunk-5000.md) |
-| 정산 300만 건 | 적재부터 리포트까지 야간 Job 전체 264.2초(3회 중앙값, 목표 10분). 기획사 990곳, 지급액 370,203,053,766원, 검산 7개 항목 모두 일치. 판매 Step은 파티션 8개로 단일 스레드보다 32% 짧다(81.5 → 55.8초). 판매 줄 124만 건에서 강제 종료한 뒤 복구·재시작하니 나머지 1,757,330건만 이어서 처리했고, 상세 줄 체크섬이 중단 없이 돌린 결과와 같다 | [측정](docs/measurements/settlement.md), [ADR 0029](docs/decisions/0029-settlement-restart-resume.md), [ADR 0030](docs/decisions/0030-settlement-detail-key.md) |
+| 초과 판매 | Redis Lua로 먼저 거르고, DB 조건부 UPDATE와 제약이 마지막으로 막는다 | 둘이 어긋나도 덜 팔리는 쪽으로만 어긋난다 ([ADR 0011](docs/decisions/0011-two-layer-stock-defense.md)) |
+| PG 응답이 끊김 | 실패로 단정하지 않고 PG 조회나 웹훅으로 확정한다. PG는 트랜잭션 밖에서 부른다 | PG에서는 승인됐을 수 있다 ([ADR 0015](docs/decisions/0015-payment-flow.md)) |
+| 응답과 웹훅이 함께 옴, 결제 버튼 두 번 | 상태를 조건부 UPDATE로 바꾸고 Idempotency-Key를 저장한다 | 먼저 바꾼 쪽만 반영되고 PG는 한 번만 부른다 ([ADR 0017](docs/decisions/0017-idempotency-filter.md)) |
+| 그래도 어긋난 거래 | 다음 날 PG 파일과 양방향으로 대사하고, 불일치가 1%를 넘으면 정산 전에 멈춘다 | 틀린 입력으로 돈을 계산하지 않는다 ([ADR 0024](docs/decisions/0024-reconciliation-halt-and-restart.md)) |
+| 정산 도중 서버가 죽음 | 거래 번호 구간으로 나눈 파티션마다 마지막 커밋 다음부터 이어 간다 | 끝낸 일을 다시 하지 않고, 빠지거나 겹치는 줄도 없다 ([ADR 0029](docs/decisions/0029-settlement-restart-resume.md)) |
+| 환불이 판매보다 많은 날 | 음수 지급액을 그대로 저장하고, 정산을 확정할 때 다음 정산으로 넘긴다 | 배치를 다시 돌려도 이월이 두 번 빠지지 않는다 ([ADR 0033](docs/decisions/0033-carryover-at-confirm.md)) |
 
-## 설계 요약
+나머지 결정은 [설계 결정 기록 33개](docs/decisions/README.md)에 있다.
 
-- **재고:** Redis Lua로 중복 확인·차감을 먼저 하고, DB 조건부 UPDATE와 `UNIQUE`·`CHECK` 제약이 마지막 방어선이다. 둘이 어긋나면 덜 팔리는 쪽으로만 어긋나게 했다.
-- **결제:** READY 저장 → 트랜잭션 밖에서 PG 호출 → 조건부 UPDATE로 반영. 타임아웃은 실패로 단정하지 않고 PG 조회로 확정한다. 승인과 만료가 겹치면 상태를 먼저 바꾼 쪽이 이기고, 진 승인은 자동 취소한다.
-- **재고 반환:** 만료·취소·환불은 상태 전이에 성공한 쪽만 DB·Redis 재고를 돌려놓아 정확히 한 번 반환된다.
-- **마지막 안전망:** 그래도 어긋난 건은 다음 날 PG 거래 파일과 양방향으로 대사해 찾고, 불일치가 1%를 넘으면 정산 전에 멈춘다([흐름 그림](docs/blog/nightly-settlement-flow-draft.md)).
+## 측정 결과
 
-## 모듈
+| 항목 | 조건 | 결과 | 근거 |
+|---|---|---|---|
+| 초과 판매·중복 예매 | 1만 명 × 재고 1,000장, 전략 5개, 60회 | **0건** | [재고](docs/measurements/stock-strategies.md) |
+| 예매 처리량, 앱 2코어 | 조건부 UPDATE / Redis Lua, 커넥션 풀 10 | 626 / 624 TPS (앱 CPU가 한도) | [재고](docs/measurements/stock-strategies.md) |
+| 예매 처리량, 앱 4코어 | 조건부 UPDATE / Redis Lua, 커넥션 풀 30 | 747 / **1,032 TPS** (MySQL CPU가 한도) | [재고](docs/measurements/stock-strategies.md) |
+| 예매 응답 p95, 앱 4코어 | 위와 같음, 1만 명 동시 출발 | 12.4초 / **8.9초** | [재고](docs/measurements/stock-strategies.md) |
+| 결제 정합성 | 초당 15건 × 10분, 9,000명 | 검증 **14개 모두 일치** | [결제](docs/measurements/payment-sustained.md) |
+| 웹훅 중복 처리 | 웹훅 3,790건 | 103건만 반영, 이미 반영된 3,687건은 무시 | [결제](docs/measurements/payment-sustained.md) |
+| 지속 부하 응답 p95 | 위와 같음, PG 지연 50~500ms | 예매 14ms, 결제 507ms | [결제](docs/measurements/payment-sustained.md) |
+| 데이터 300만 건 생성 | 버퍼 풀 128 → 512MB, 생성할 때만 FK 검사 끔 | 45분 39초 → **7분 16초 / 6분 7초** (2회) | [생성](docs/measurements/data-generation.md) |
+| 대사 정확도 | PG 파일 307만 줄, 심어 둔 불일치 3,235건 | 정답지와 **100% 일치** | [대사](docs/measurements/reconciliation.md) |
+| 야간 Job 전체 | 결제 300만 건, 적재부터 리포트까지 | **264.2초** (3회 중앙값, 목표 10분) | [정산](docs/measurements/settlement.md) |
+| 판매 정산 병렬화 | 단일 스레드 → 파티션 8개 | 81.5초 → **55.8초** (−32%) | [정산](docs/measurements/settlement.md) |
+| 정산 금액 검산 | 기획사 990곳, 370,203,053,766원 | 원본에서 다시 계산한 값과 **7개 항목 모두 일치** | [정산](docs/measurements/settlement.md) |
+| 강제 종료 후 재시작 | 판매 줄 124만 건을 쓴 시점에 종료 | 남은 1,757,330건만 처리, 결과 체크섬 같음 | [정산](docs/measurements/settlement.md) |
+| 정산 확정과 이월 | 기획사 990곳 | **43ms**. 1년치 확정 기록(만든 데이터)이 쌓이면 334ms | [정산](docs/measurements/settlement.md) |
 
-| 모듈 | 역할 | 포트 |
-|---|---|---|
-| `domain-core` | 공통 도메인(상태 enum, 수수료 계산)과 Flyway 마이그레이션 | — |
-| `ticketing-api` | 공연·예매·결제·환불 API, 재고 차감 전략 5개, 만료·결제 복구 스케줄러 | 8080 |
-| `mock-pg` | 가짜 PG (승인·조회·취소, 지연·타임아웃·중복 웹훅 주입, 날짜별 거래 CSV, 불일치를 섞은 PG 파일·정답지 생성) | 8081 |
-| `settlement-batch` | 데이터 생성(`dataGenerationJob`), 야간 정산(`nightlySettlementJob`: PG 파일 적재·양방향 대사·판정·정산·리포트), 매일 02:00 스케줄러, 대사·정산 관리자 API (Spring Batch) | 8082 |
-
-기술: Spring Boot 4.1, Java 25(가상 스레드), MySQL 8.4, Redis 7(Lua, Redisson), Flyway, Testcontainers, k6, Prometheus, Grafana, GitHub Actions.
+**측정 환경:** AMD Ryzen 7 9800X3D(8코어 16스레드), RAM 32GB, NVMe SSD, Windows 11, Docker Desktop(WSL2).
+컨테이너 제한은 ticketing-api CPU 2~4 · 2GB, settlement-batch CPU 1 · 768MB, MySQL CPU 2 · 1GB다. 정산 확정만 앱을 컨테이너 밖에서 실행해 쟀다. 부하 발생기와 서버가 같은 PC에 있으므로 절대값보다 같은 조건에서의 차이를 봐야 한다.
 
 ## 실행
 
+Docker가 필요하다. 테스트까지 돌리려면 JDK 25도 있어야 한다.
+
 ```bash
 docker compose up -d --build   # MySQL, Redis, Prometheus, Grafana, 앱 3개
-./gradlew build                # 단위 + Testcontainers 테스트 (Docker 필요)
+./gradlew build                # 단위 테스트 + Testcontainers 통합 테스트
 ```
-
-IntelliJ에서 앱을 실행할 때는 인프라만 띄운다: `docker compose up -d mysql redis prometheus grafana`
-(기본 프로필 `local`이 localhost의 MySQL·Redis에 연결한다)
 
 | 주소 | 용도 |
 |---|---|
@@ -50,25 +88,33 @@ IntelliJ에서 앱을 실행할 때는 인프라만 띄운다: `docker compose u
 | http://localhost:9090 | Prometheus |
 | http://localhost:3000 | Grafana (admin / admin, 대시보드 `ticket-rush JVM`, `ticket-rush 야간 정산`) |
 
-부하 테스트 실행 방법은 [load-test/README.md](load-test/README.md)에 있다. 데이터 생성과 대사 측정은 [data-gen/README.md](data-gen/README.md).
+예매부터 환불까지 한 번에 보려면 짧은 부하를 돌린다. 끝나면 재고·결제·PG 기록을 자동으로 비교한다(PowerShell).
 
-## 진행
+```powershell
+.\load-test\run-sustained.ps1 -Duration 1m -Stock 300
+```
 
-| 단계 | 내용 | 상태 |
-|---|---|---|
-| 1 | 기반: 멀티모듈, Docker Compose, Flyway 스키마, 수수료 계산, 관측, CI | 완료 |
-| 2 | 예매와 동시성: 예매 API, 재고 차감 전략 5개, 동시성·멱등 테스트 | 완료 |
-| 3 | 부하 테스트: k6로 전략 5개 비교 ([측정](docs/measurements/stock-strategies.md)) | 완료 |
-| 4 | 결제·만료·환불: mock-pg(지연·타임아웃·중복 웹훅), 결제·환불·취소 API, 만료·결제 복구 스케줄러, 경합 테스트, 10분 지속 부하 ([측정](docs/measurements/payment-sustained.md)) | 완료 |
-| 5 | 데이터 생성: `dataGenerationJob` 300만 건, PG 거래 파일·정답지 생성기, 같은 시드 재현성 검사, INSERT 병목 원인 가리기 ([측정](docs/measurements/data-generation.md)) | 완료 |
-| 6 | 대사: `nightlySettlementJob` 앞단(PG 파일 적재, 양방향 대사, 1% 초과 시 중단), 대사 조회 API, 정답지 대조, 재실행 멱등성, 청크 1,000→5,000 ([측정](docs/measurements/reconciliation.md)) | 완료 |
-| 7 | 정산: `nightlySettlementJob` 뒷단(판매·환불 상세, 기획사별 일 합계, 리포트), 파티션 8개와 이어 하기 재시작, 재시도·skip 기록, 야간 스케줄러와 복구 API, 검산 SQL ([측정](docs/measurements/settlement.md)) | 완료 |
-| 8 | 정리 | 예정 |
+- 앱을 IDE에서 실행할 때는 인프라만 띄운다: `docker compose up -d mysql redis prometheus grafana`
+- 부하 테스트: [load-test/README.md](load-test/README.md)
+- 300만 건 생성·대사·정산: [data-gen/README.md](data-gen/README.md)
+
+## 트러블슈팅
+
+- [1만 명이 몰리자 1,708건이 연결 실패](docs/troubleshooting.md): Tomcat 연결 한도가 원인이었다.
+- [커넥션 대기가 1만 건인데 풀을 늘려도 빨라지지 않음](docs/troubleshooting.md): 풀이 아니라 앱 CPU가 한도였다.
+- [300만 건 INSERT가 초당 3,200건에서 900건으로 떨어짐](docs/troubleshooting.md): 한 가지씩 바꿔 회원 FK 조회와 보조 인덱스가 버퍼 풀을 두고 다툰 것을 찾았다.
+- [대사 결과를 파티션 4개가 동시에 쓰자 데드락](docs/troubleshooting.md): 자동 증가 PK를 자연 키로 바꿨다.
+
+전체 목록은 [트러블슈팅](docs/troubleshooting.md)에 있다.
 
 ## 문서
 
-- [설계 결정 기록 (ADR)](docs/decisions/README.md): 무엇을 왜 그렇게 정했는지
-- [트러블슈팅](docs/troubleshooting.md): 실제로 막혔던 문제와 원인·해결
-- 측정: [재고 차감 전략 5개](docs/measurements/stock-strategies.md), [결제·환불·만료 지속 부하](docs/measurements/payment-sustained.md), [데이터 생성 300만 건](docs/measurements/data-generation.md), [대사 300만 건](docs/measurements/reconciliation.md), [정산 300만 건](docs/measurements/settlement.md)
-- [PG 거래 파일·정답지 형식](docs/pg-file-format.md)
-- 글: [선착순 재고 차감 전략 5가지 비교](docs/blog/stock-strategies-draft.md), [야간 정산 Job 흐름(초안)](docs/blog/nightly-settlement-flow-draft.md), [300만 건 정산 배치, 파티셔닝과 재시작](docs/blog/settlement-partition-restart-draft.md)
+- [설계 결정 기록 (ADR)](docs/decisions/README.md), [PG 거래 파일·정답지 형식](docs/pg-file-format.md)
+- 글: [선착순 재고 차감 전략 5가지 비교](docs/blog/stock-strategies-draft.md), [야간 정산 Job 흐름(초안)](docs/blog/nightly-settlement-flow-draft.md), [300만 건 정산 배치, 파티셔닝과 재시작(초안)](docs/blog/settlement-partition-restart-draft.md)
+
+## 한계
+
+- 실제 PG 연동과 송금은 없다. PG는 `mock-pg`이고, 지급은 상태와 시각만 기록한다.
+- 부분 환불은 없다. 환불하면 수수료까지 모두 돌려준다.
+- 관리자 API에 인증이 없다. 로컬 실행만 전제로 한다.
+- `settlement-batch`는 한 대만 띄우는 것을 전제로 한다([ADR 0032](docs/decisions/0032-nightly-scheduler-and-recovery.md)).

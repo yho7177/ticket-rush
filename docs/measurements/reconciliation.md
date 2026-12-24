@@ -9,7 +9,7 @@
 |---|---|
 | PC·Docker | [5단계와 같음](data-generation.md#조건) (Ryzen 7 9800X3D, NVMe, Docker Desktop WSL2) |
 | MySQL | 8.4.13, CPU 2, 메모리 1GB, 버퍼 풀 512MB, redo 100MB, `flush_log_at_trx_commit=1`, `sync_binlog=1`, REPEATABLE READ |
-| settlement-batch | CPU 1, 메모리 768MB, **청크 5,000(기본값, 로드맵은 1,000)**, 파티션 4(가상 스레드), `rewriteBatchedStatements=true` |
+| settlement-batch | CPU 1, 메모리 768MB, **청크 5,000(기본값, 처음 값은 1,000)**, 파티션 4(가상 스레드), `rewriteBatchedStatements=true` |
 | 데이터 | DB `ticket_gen`, `targetDate=2026-11-30`, 결제 300만, PG 파일 3,071,996줄(승인 3,000,245 + 취소 71,751) |
 
 ## 결과 요약

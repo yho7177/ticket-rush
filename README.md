@@ -65,14 +65,6 @@ IntelliJ에서 앱을 실행할 때는 인프라만 띄운다: `docker compose u
 | 7 | 정산: `nightlySettlementJob` 뒷단(판매·환불 상세, 기획사별 일 합계, 리포트), 파티션 8개와 이어 하기 재시작, 재시도·skip 기록, 야간 스케줄러와 복구 API, 검산 SQL ([측정](docs/measurements/settlement.md)) | 완료 |
 | 8 | 정리 | 예정 |
 
-### 1단계 완료 기준
-
-- [x] `docker compose up -d --build` 한 번으로 컨테이너 7개 기동
-- [x] 앱 3개 `/actuator/health` UP
-- [x] Prometheus가 앱 3개 `/actuator/prometheus` 수집, Grafana JVM 대시보드 표시
-- [x] `./gradlew build` 통과 (Testcontainers 스키마·제약 테스트 포함)
-- [x] GitHub Actions CI 통과 (Testcontainers 포함)
-
 ## 문서
 
 - [설계 결정 기록 (ADR)](docs/decisions/README.md): 무엇을 왜 그렇게 정했는지

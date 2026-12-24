@@ -63,7 +63,7 @@ services:
       timeout: 3s
       retries: 10
 
-  # 지표 수집 대상(앱 3개)은 6일차에 prometheus.yml에 채운다
+  # 지표 수집 대상(앱 3개)은 infra/prometheus/prometheus.yml에 있다
   prometheus:
     image: prom/prometheus:v3.17.0
     container_name: ticket-rush-prometheus

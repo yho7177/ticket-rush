@@ -16,7 +16,7 @@ mock-pg/data/
 *.pem
 *.key
 *.p12
-.claude/settings.local.json
+.claude/
 
 # IDE·OS
 *.iml
@@ -26,3 +26,6 @@ Thumbs.db
 
 # 데이터 생성 측정 원본 결과(정리본은 docs/measurements)
 data-gen/results/
+
+# 개인 메모 (저장소에 올리지 않는다)
+/notes/

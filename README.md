@@ -1,5 +1,7 @@
 # ticket-rush
 
+[![CI](https://github.com/yho7177/ticket-rush/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yho7177/ticket-rush/actions/workflows/ci.yml)
+
 **1만 명이 한꺼번에 몰려도 한 장도 더 팔지 않고, 300만 건의 결제를 다음 날 1원까지 맞춰 정산하는 티켓 예매 백엔드입니다.**
 
 선착순 예매 → 결제·환불 → PG 대사 → 기획사 정산으로 이어지는 흐름을 Spring Boot 4 · Java 25 멀티모듈로 구현하고, 결과를 테스트와 부하 측정으로 확인했습니다.
@@ -88,11 +90,13 @@ docker compose up -d --build   # MySQL, Redis, Prometheus, Grafana, 앱 3개
 | http://localhost:9090 | Prometheus |
 | http://localhost:3000 | Grafana (admin / admin, 대시보드 `ticket-rush JVM`, `ticket-rush 야간 정산`) |
 
-예매부터 환불까지 한 번에 보려면 짧은 부하를 돌린다. 끝나면 재고·결제·PG 기록을 자동으로 비교한다(PowerShell).
+예매부터 환불까지 한 번에 보려면 1분 부하를 돌린다(PowerShell). 끝나면 재고·결제·PG 기록 14개 항목을 자동으로 비교한다. 이미지 빌드와 검증까지 5분쯤 걸리고, 별도 DB(`ticket_load`)를 매번 새로 만들어 쓴다.
 
 ```powershell
 .\load-test\run-sustained.ps1 -Duration 1m -Stock 300
 ```
+
+8080이나 8081 포트를 쓸 수 없으면 `-ApiPort 18080 -PgPort 18081`을 붙인다.
 
 - 앱을 IDE에서 실행할 때는 인프라만 띄운다: `docker compose up -d mysql redis prometheus grafana`
 - 부하 테스트: [load-test/README.md](load-test/README.md)
@@ -110,7 +114,6 @@ docker compose up -d --build   # MySQL, Redis, Prometheus, Grafana, 앱 3개
 ## 문서
 
 - [설계 결정 기록 (ADR)](docs/decisions/README.md), [PG 거래 파일·정답지 형식](docs/pg-file-format.md)
-- 글: [선착순 재고 차감 전략 5가지 비교](docs/blog/stock-strategies-draft.md), [야간 정산 Job 흐름(초안)](docs/blog/nightly-settlement-flow-draft.md), [300만 건 정산 배치, 파티셔닝과 재시작(초안)](docs/blog/settlement-partition-restart-draft.md)
 
 ## 한계
 

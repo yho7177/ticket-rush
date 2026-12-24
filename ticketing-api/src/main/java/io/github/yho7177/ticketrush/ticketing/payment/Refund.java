@@ -44,6 +44,5 @@ public class Refund {
     public Long getPaymentId() { return paymentId; }
     public long getAmount() { return amount; }
     public String getPgRefundTxId() { return pgRefundTxId; }
-    public String getReason() { return reason; }
     public LocalDateTime getRefundedAt() { return refundedAt; }
 }

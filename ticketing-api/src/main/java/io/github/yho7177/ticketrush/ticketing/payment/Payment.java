@@ -56,6 +56,5 @@ public class Payment {
     public long getAmount() { return amount; }
     public PaymentStatus getStatus() { return status; }
     public LocalDateTime getApprovedAt() { return approvedAt; }
-    public LocalDateTime getCancelledAt() { return cancelledAt; }
     public LocalDateTime getCreatedAt() { return createdAt; }
 }

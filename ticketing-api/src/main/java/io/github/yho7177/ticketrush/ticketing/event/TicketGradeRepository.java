@@ -14,8 +14,6 @@ public interface TicketGradeRepository extends JpaRepository<TicketGrade, Long> 
 
     List<TicketGrade> findByEventIdOrderByIdAsc(Long eventId);
 
-    List<TicketGrade> findByEventIdIn(List<Long> eventIds);
-
     /** 비관적 락: SELECT ... FOR UPDATE */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select g from TicketGrade g where g.id = :id")

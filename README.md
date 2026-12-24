@@ -64,7 +64,7 @@ flowchart LR
 | 지속 부하 응답 p95 | 위와 같음, PG 지연 50~500ms | 예매 14ms, 결제 507ms | [결제](docs/measurements/payment-sustained.md) |
 | 데이터 300만 건 생성 | 버퍼 풀 128 → 512MB, 생성할 때만 FK 검사 끔 | 45분 39초 → **7분 16초 / 6분 7초** (2회) | [생성](docs/measurements/data-generation.md) |
 | 대사 정확도 | PG 파일 307만 줄, 심어 둔 불일치 3,235건 | 정답지와 **100% 일치** | [대사](docs/measurements/reconciliation.md) |
-| 야간 Job 전체 | 결제 300만 건, 적재부터 리포트까지 | **264.2초** (3회 중앙값, 목표 10분) | [정산](docs/measurements/settlement.md) |
+| 야간 Job 전체 | 결제 300만 건, 적재부터 리포트까지 | **264.2초** (3회 중앙값, 목표 10분, v1.0 기준) | [정산](docs/measurements/settlement.md) |
 | 판매 정산 병렬화 | 단일 스레드 → 파티션 8개 | 81.5초 → **55.8초** (−32%) | [정산](docs/measurements/settlement.md) |
 | 정산 금액 검산 | 기획사 990곳, 370,203,053,766원 | 원본에서 다시 계산한 값과 **7개 항목 모두 일치** | [정산](docs/measurements/settlement.md) |
 | 강제 종료 후 재시작 | 판매 줄 124만 건을 쓴 시점에 종료 | 남은 1,757,330건만 처리, 결과 체크섬 같음 | [정산](docs/measurements/settlement.md) |

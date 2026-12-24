@@ -24,14 +24,17 @@ sale AS (
        -- 수수료 합이 결제금액보다 크면 데이터 오류라 건너뛴다(ADR 0031)
        AND FLOOR(p.amount * o.platform_fee_rate) + t.pg_fee <= p.amount
 ),
--- 차감해야 하는 환불: 그날 PG 취소 줄, 우리 환불 기록, SALE 줄이 모두 있고 금액이 같은 것
+-- 차감해야 하는 환불: 그날 PG 취소 줄과 SALE 줄이 있고, 우리도 취소했고, 금액이 같은 것
+-- 우리 취소 = 취소 번호가 같은 refund, 또는 refund 없이 CANCELLED인 결제(만료와 승인이 겹쳐 자동 취소)
 refund_line AS (
     SELECT t.pg_tx_id, s.payment_id, s.organizer_id, s.gross_amount AS gross, s.platform_fee, s.pg_fee
       FROM pg_transaction t
-      JOIN refund r ON r.pg_refund_tx_id = t.cancel_tx_id
-      JOIN settlement_detail s ON s.pg_tx_id = t.pg_tx_id AND s.line_type = 'SALE' AND s.payment_id = r.payment_id
+      JOIN payment p ON p.pg_tx_id = t.pg_tx_id
+      LEFT JOIN refund r ON r.payment_id = p.id
+      JOIN settlement_detail s ON s.pg_tx_id = t.pg_tx_id AND s.line_type = 'SALE' AND s.payment_id = p.id
      WHERE t.settle_date = @settle_date AND t.tx_type = 'CANCEL'
-       AND r.amount = s.gross_amount AND t.amount = s.gross_amount
+       AND (r.pg_refund_tx_id = t.cancel_tx_id OR (r.id IS NULL AND p.status = 'CANCELLED'))
+       AND COALESCE(r.amount, p.amount) = s.gross_amount AND t.amount = s.gross_amount
 ),
 by_organizer AS (
     SELECT organizer_id, SUM(sales) AS sales, SUM(refunds) AS refunds, SUM(platform_fee) AS platform_fee, SUM(pg_fee) AS pg_fee

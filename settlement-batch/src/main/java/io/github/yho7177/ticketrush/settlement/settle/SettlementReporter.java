@@ -125,22 +125,24 @@ public class SettlementReporter {
     }
 
     /**
-     * 그날 PG 취소 줄이 어떻게 됐는지: 그날 차감, 다른 날짜에 차감됨, 이유 없이 빠짐, 우리 환불 기록 없음,
+     * 그날 PG 취소 줄이 어떻게 됐는지: 그날 차감, 다른 날짜에 차감됨, 이유 없이 빠짐, 우리는 취소하지 않음,
      * 판매가 불일치라 판매 줄 없음, 그 밖에 판매 줄 없음. 뒤 넷은 서로 겹치지 않는다.
+     * p는 우리도 취소한 결제다: 취소 번호가 같은 refund가 있거나, refund 없이 CANCELLED인 자동 취소(ADR 0027).
      */
     private long[] countRefunds(LocalDate date) {
         return jdbc.queryForObject("""
                 SELECT COALESCE(SUM(f.settle_date = t.settle_date), 0), COALESCE(SUM(f.settle_date <> t.settle_date), 0),
                        COALESCE(SUM(s.pg_tx_id IS NOT NULL AND f.pg_tx_id IS NULL AND k.item_key IS NULL), 0),
-                       COALESCE(SUM(r.id IS NULL), 0),
-                       COALESCE(SUM(r.id IS NOT NULL AND s.pg_tx_id IS NULL AND COALESCE(m.result_type, 'MATCHED') <> 'MATCHED'), 0),
-                       COALESCE(SUM(r.id IS NOT NULL AND s.pg_tx_id IS NULL AND COALESCE(m.result_type, 'MATCHED') = 'MATCHED'), 0)
+                       COALESCE(SUM(p.id IS NULL), 0),
+                       COALESCE(SUM(p.id IS NOT NULL AND s.pg_tx_id IS NULL AND COALESCE(m.result_type, 'MATCHED') <> 'MATCHED'), 0),
+                       COALESCE(SUM(p.id IS NOT NULL AND s.pg_tx_id IS NULL AND COALESCE(m.result_type, 'MATCHED') = 'MATCHED'), 0)
                   FROM pg_transaction t
-                  LEFT JOIN refund r ON r.pg_refund_tx_id = t.cancel_tx_id
-                  LEFT JOIN payment p ON p.id = r.payment_id
+                  LEFT JOIN payment p ON p.pg_tx_id = t.pg_tx_id
+                        AND (EXISTS (SELECT 1 FROM refund r WHERE r.payment_id = p.id AND r.pg_refund_tx_id = t.cancel_tx_id)
+                             OR (p.status = 'CANCELLED' AND NOT EXISTS (SELECT 1 FROM refund r WHERE r.payment_id = p.id)))
                   LEFT JOIN reconciliation_result m ON m.settle_date = DATE(p.approved_at) AND m.pg_tx_id = t.pg_tx_id
                   LEFT JOIN settlement_detail s
-                         ON s.pg_tx_id = t.pg_tx_id AND s.line_type = 'SALE' AND s.payment_id = r.payment_id
+                         ON s.pg_tx_id = t.pg_tx_id AND s.line_type = 'SALE' AND s.payment_id = p.id
                   LEFT JOIN settlement_detail f ON f.pg_tx_id = t.pg_tx_id AND f.line_type = 'REFUND'
                   LEFT JOIN batch_skip_log k
                          ON k.settle_date = t.settle_date AND k.step_name = 'refundDetailStep' AND k.item_key = t.pg_tx_id
@@ -150,11 +152,11 @@ public class SettlementReporter {
     }
 
     /**
-     * 그날 우리가 환불했는데 PG 취소 줄이 없는 것. 자정을 넘긴 환불은 PG 쪽 날짜가 하루 이를 수 있어 전날 파일도 본다.
-     * PG 쪽이 하루 늦으면 오늘은 여기에 세고, 다음 날 정산에서 차감된다.
+     * 그날 우리가 환불(자동 취소 포함)했는데 PG 취소 줄이 없는 것. 자정을 넘긴 환불은 PG 쪽 날짜가 하루 이를 수 있어
+     * 전날 파일도 본다. PG 쪽이 하루 늦으면 오늘은 여기에 세고, 다음 날 정산에서 차감된다.
      */
     private long countRefundsOnlyOurs(LocalDate date) {
-        return jdbc.queryForObject("""
+        long refunds = jdbc.queryForObject("""
                 SELECT COUNT(*)
                   FROM refund r
                   JOIN payment p ON p.id = r.payment_id
@@ -164,6 +166,16 @@ public class SettlementReporter {
                         AND y.tx_type = 'CANCEL' AND y.cancel_tx_id = r.pg_refund_tx_id
                  WHERE r.refunded_at >= ? AND r.refunded_at < ? AND t.id IS NULL AND y.id IS NULL""",
                 Long.class, date, date.minusDays(1), date.atStartOfDay(), date.plusDays(1).atStartOfDay());
+        // 자동 취소는 refund가 없고 취소 번호도 저장하지 않아 거래 번호로만 찾는다
+        long autoCancelled = jdbc.queryForObject("""
+                SELECT COUNT(*)
+                  FROM payment p
+                 WHERE p.status = 'CANCELLED' AND p.cancelled_at >= ? AND p.cancelled_at < ?
+                   AND NOT EXISTS (SELECT 1 FROM refund r WHERE r.payment_id = p.id)
+                   AND NOT EXISTS (SELECT 1 FROM pg_transaction t WHERE t.settle_date IN (?, ?)
+                                    AND t.pg_tx_id = p.pg_tx_id AND t.tx_type = 'CANCEL')""",
+                Long.class, date.atStartOfDay(), date.plusDays(1).atStartOfDay(), date, date.minusDays(1));
+        return refunds + autoCancelled;
     }
 
     private long countOrganizerDiffs(LocalDate date, Map<Long, List<Long>> fromDetail) {

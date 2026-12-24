@@ -196,7 +196,8 @@ public class SettlementStepConfig {
     }
 
     /**
-     * D일 PG 파일의 취소 줄 중 우리 refund 기록과 SALE 줄이 모두 있는 것만 읽는다(ADR 0027).
+     * D일 PG 파일의 취소 줄 중 우리도 취소했고 SALE 줄이 있는 것만 읽는다(ADR 0027). 우리가 취소했다는 근거는
+     * 취소 번호가 같은 refund 기록이거나, refund 없이 CANCELLED인 결제(만료와 승인이 겹쳐 자동 취소)다.
      * 한쪽만 있는 환불은 여기서 빠진다.
      */
     @Bean
@@ -204,14 +205,16 @@ public class SettlementStepConfig {
     JdbcPagingItemReader<RefundRow> refundReader(@Value("#{jobParameters['targetDate']}") String targetDate) throws Exception {
         MySqlPagingQueryProvider query = new MySqlPagingQueryProvider();
         query.setSelectClause("""
-                STRAIGHT_JOIN t.pg_tx_id, s.payment_id, s.organizer_id, r.amount, t.amount,
+                STRAIGHT_JOIN t.pg_tx_id, s.payment_id, s.organizer_id, COALESCE(r.amount, p.amount), t.amount,
                 s.gross_amount, s.platform_fee, s.pg_fee, s.net_amount""");
         query.setFromClause("""
                 pg_transaction t
-                JOIN refund r ON r.pg_refund_tx_id = t.cancel_tx_id
-                JOIN settlement_detail s
-                  ON s.pg_tx_id = t.pg_tx_id AND s.line_type = 'SALE' AND s.payment_id = r.payment_id""");
-        query.setWhereClause("t.settle_date = :date AND t.tx_type = 'CANCEL'");
+                JOIN settlement_detail s ON s.pg_tx_id = t.pg_tx_id AND s.line_type = 'SALE'
+                JOIN payment p ON p.id = s.payment_id
+                LEFT JOIN refund r ON r.payment_id = p.id""");
+        query.setWhereClause("""
+                t.settle_date = :date AND t.tx_type = 'CANCEL'
+                AND (r.pg_refund_tx_id = t.cancel_tx_id OR (r.id IS NULL AND p.status = 'CANCELLED'))""");
         query.setSortKeys(Map.of("t.pg_tx_id", Order.ASCENDING));
         return new JdbcPagingItemReaderBuilder<RefundRow>()
                 .name("refundReader")

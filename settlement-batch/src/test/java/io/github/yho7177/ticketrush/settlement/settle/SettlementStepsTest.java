@@ -6,11 +6,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.file.Files;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import io.github.yho7177.ticketrush.settlement.reconcile.PgFileLine;
 import org.junit.jupiter.api.Test;
 import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.step.StepExecution;
@@ -106,7 +108,7 @@ class SettlementStepsTest extends SettlementTestBase {
             jdbc.update("UPDATE organizer SET platform_fee_rate = ELT(id, 0.0500, 0.0700, 0.1234)");
         }
 
-        // 14(우리 기록 없음), 15(PG 취소 줄 없음), 20(SALE 줄 없음)은 차감하지 않는다
+        // 14(우리는 승인 상태), 15(PG 취소 줄 없음), 20(SALE 줄 없음)은 차감하지 않는다
         assertThat(refundedPayments(NEXT)).containsExactly(11L, 12L, 13L);
         // 기획사 3(12.34%), 10,408원: 수수료 1,284.3472 → 1,284원
         assertThat(line(11, "SALE")).isEqualTo(List.of(3L, 10_408L, 1_284L, 260L, 8_864L));
@@ -262,6 +264,68 @@ class SettlementStepsTest extends SettlementTestBase {
         assertThat(settlementCheck(D)).filteredOn(row -> row.endsWith("DIFF")).extracting(row -> row.split(":")[0])
                 .containsExactly("REFUND line count", "SALE lines not identical", "REFUND lines not identical",
                         "organizers not identical", "payout sum");
+    }
+
+    /** 10만 원 3건: 정상, 환불, 만료와 승인이 겹쳐 자동 취소(refund 기록 없음). 정상 1건만 지급해야 한다 */
+    @Test
+    void 만료와_승인이_겹쳐_자동_취소된_결제는_지급액에_남지_않는다() throws Exception {
+        LocalDate day = LocalDate.of(2026, 12, 5);
+        try {
+            jdbc.update("INSERT INTO organizer (id, name, platform_fee_rate, created_at) VALUES (4, 'D', 0.0500, NOW(6))");
+            jdbc.update("""
+                    INSERT INTO event (id, organizer_id, title, venue, starts_at, sale_starts_at, sale_ends_at, status)
+                    VALUES (4, 4, '공연', '공연장', '2026-12-24 19:00', '2026-11-01', '2026-12-23', 'OPEN')""");
+            jdbc.update("""
+                    INSERT INTO ticket_grade (id, event_id, name, price, total_quantity, remaining_quantity)
+                    VALUES (4, 4, 'R', 100000, 10, 9)""");
+            jdbc.update("""
+                    INSERT INTO reservation (id, event_id, ticket_grade_id, member_id, quantity, status, expires_at,
+                                             idempotency_key, created_at)
+                    VALUES (901, 4, 4, 1, 1, 'CONFIRMED', '2026-12-05 10:10', 't-901', '2026-12-05 10:00'),
+                           (902, 4, 4, 2, 1, 'CANCELLED', '2026-12-05 10:10', 't-902', '2026-12-05 10:00'),
+                           (903, 4, 4, 3, 1, 'EXPIRED',   '2026-12-05 10:10', 't-903', '2026-12-05 10:00')""");
+            jdbc.update("""
+                    INSERT INTO payment (id, reservation_id, pg_tx_id, amount, status, approved_at, cancelled_at, created_at)
+                    VALUES (901, 901, 'pg_901', 100000, 'APPROVED',  '2026-12-05 10:10', NULL, '2026-12-05 10:09'),
+                           (902, 902, 'pg_902', 100000, 'CANCELLED', '2026-12-05 10:10', '2026-12-05 11:00', '2026-12-05 10:09'),
+                           (903, 903, 'pg_903', 100000, 'CANCELLED', '2026-12-05 10:10', '2026-12-05 10:11', '2026-12-05 10:09')""");
+            jdbc.update("""
+                    INSERT INTO refund (payment_id, amount, pg_refund_tx_id, reason, refunded_at)
+                    VALUES (902, 100000, 'pgc_902', '변심', '2026-12-05 11:00')""");
+            Files.writeString(PG_FILES.resolve("pg-transactions-" + day + ".csv"), PgFileLine.HEADER + """
+
+                    pg_901,APPROVE,,901,100000,2500,2026-12-05T10:10
+                    pg_902,APPROVE,,902,100000,2500,2026-12-05T10:10
+                    pg_902,CANCEL,pgc_902,902,100000,0,2026-12-05T11:00
+                    pg_903,APPROVE,,903,100000,2500,2026-12-05T10:10
+                    pg_903,CANCEL,pgc_903,903,100000,0,2026-12-05T10:11
+                    """);
+
+            run(day, BatchStatus.COMPLETED);
+            System.out.println("[자동 취소] 정산 " + settlement(day, 4) + " 리포트 " + report() + " 검산 " + settlementCheck(day));
+
+            assertThat(settlement(day, 4)).containsExactly(300_000L, 200_000L, 5_000L, 2_500L, 92_500L, "CALCULATED");
+            assertThat(report()).isEqualTo(Map.of(ReportItem.MATCHED, 3L, ReportItem.SALE, 3L, ReportItem.REFUND, 2L));
+            assertThat(settlementCheck(day)).hasSize(7).allSatisfy(row -> assertThat(row).endsWith("SAME"));
+
+            // 자동 취소의 환불 줄이 빠지면(고치기 전 결과) 검산과 리포트가 찾는다
+            jdbc.update("DELETE FROM settlement_detail WHERE payment_id = 903 AND line_type = 'REFUND'");
+            assertThat(settlementCheck(day)).contains("REFUND line count: 2 1 DIFF");
+            assertThat(reporter.count(day)).containsEntry(ReportItem.REFUND_MISSING, 1L);
+            // 우리는 자동 취소했는데 PG 취소 줄이 없으면 "우리에만 있는 환불"로 센다
+            jdbc.update("DELETE FROM pg_transaction WHERE pg_tx_id = 'pg_903' AND tx_type = 'CANCEL'");
+            assertThat(reporter.count(day)).containsEntry(ReportItem.REFUND_OURS_ONLY, 1L)
+                    .containsEntry(ReportItem.REFUND_MISSING, 0L);
+        } finally {
+            jdbc.update("DELETE FROM settlement");   // 다른 테스트는 기획사 3곳만 쓴다
+            jdbc.update("DELETE FROM settlement_detail");
+            jdbc.update("DELETE FROM refund WHERE payment_id > 900");
+            jdbc.update("DELETE FROM payment WHERE id > 900");
+            jdbc.update("DELETE FROM reservation WHERE id > 900");
+            jdbc.update("DELETE FROM ticket_grade WHERE id = 4");
+            jdbc.update("DELETE FROM event WHERE id = 4");
+            jdbc.update("DELETE FROM organizer WHERE id = 4");
+        }
     }
 
     @Test

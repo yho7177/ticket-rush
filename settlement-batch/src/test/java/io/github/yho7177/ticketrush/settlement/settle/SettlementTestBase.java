@@ -55,12 +55,13 @@ import org.testcontainers.mysql.MySQLContainer;
  * 기획사 = id % 3 + 1 (수수료율 5%, 7%, 12.34%), 금액 = 10,001 + id × 37원
  * 1~10   같은 날 환불(우리·PG 모두)   MATCHED → SALE 줄과 REFUND 줄
  * 11~13  다음 날 환불(우리·PG 모두)   MATCHED → 다음 날 정산에 REFUND 줄
- * 14     다음 날 PG 취소 줄만 있음     MATCHED → 차감하지 않음
+ * 14     다음 날 PG 취소 줄만 있음     MATCHED → 차감하지 않음(우리 결제는 승인 상태 그대로)
  * 15     다음 날 우리 환불만 있음      MATCHED → 차감하지 않음
  * 20     PG 금액이 100원 많음         AMOUNT_MISMATCH → 정산하지 않음(다음 날 환불도 차감하지 않음)
  * 21     PG 파일에 없음               MISSING_IN_PG   → 정산하지 않음
  * 나머지                              MATCHED
  * </pre>
+ * 10과 13은 만료된 예매의 결제가 자동 취소된 것이다. 결제는 CANCELLED지만 refund 기록이 없다(ADR 0027).
  */
 @SpringBatchTest
 @SpringBootTest(properties = {
@@ -292,13 +293,14 @@ abstract class SettlementTestBase {
         jdbc.update("""
                 INSERT INTO payment (id, reservation_id, pg_tx_id, amount, status, approved_at, cancelled_at, created_at) %s
                 SELECT id, id, CONCAT('pg_20261130_', LPAD(id, 9, '0')), 10001 + id * 37,
-                       IF(id <= 15 OR id = 20, 'CANCELLED', 'APPROVED'), '2026-11-30 10:00',
-                       CASE WHEN id <= 10 THEN '2026-11-30 20:00' WHEN id <= 15 OR id = 20 THEN '2026-12-01 09:00' END, '2026-11-30 09:00'
+                       IF(id <> 14 AND id <= 15 OR id = 20, 'CANCELLED', 'APPROVED'), '2026-11-30 10:00',
+                       CASE WHEN id <= 10 THEN '2026-11-30 20:00' WHEN id = 14 THEN NULL
+                            WHEN id <= 15 OR id = 20 THEN '2026-12-01 09:00' END, '2026-11-30 09:00'
                   FROM s""".formatted(ids));
         jdbc.update("""
                 INSERT INTO refund (payment_id, amount, pg_refund_tx_id, reason, refunded_at)
                 SELECT id, amount, CONCAT('pgc_', id), '테스트', cancelled_at FROM payment
-                 WHERE cancelled_at IS NOT NULL AND id <> 14""");
+                 WHERE cancelled_at IS NOT NULL AND id NOT IN (10, 13)""");
     }
 
     static void writePgFile() throws IOException {

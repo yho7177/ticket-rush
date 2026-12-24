@@ -57,6 +57,7 @@ awk -f data-gen/analyze.awk data-gen/results/experiments/baseline-500000/samples
 | `answer-key-table.sql` | 정답지 CSV를 넣을 `answer_key` 테이블 |
 | `reconciliation-check.sql` | 정답지와 `reconciliation_result`를 양방향으로 대조, 모두 `SAME`이면 통과 |
 | `settlement-check.sql` | 정산 검산(7단계): `settlement_detail`·`settlement`를 원본(결제, 환불, PG 파일)에서 다시 계산한 값과 대조, 모두 `SAME`이면 통과. 먼저 `SET @settle_date = '2026-11-30';` |
+| `carryover-check.sql` | 이월 검산(8단계): 확정된 정산 전체에서 음수가 사라지거나 두 번 빠지지 않았는지 확인, 모두 `SAME`이면 통과. 변수 없음 |
 | `load-experiment.sh` | `pgFileLoadStep` 속도 원인 가리기(변형: baseline chunk-5000 batch-cpu-2 redo-1g flush-relaxed) |
 
 ```powershell
@@ -71,4 +72,8 @@ Invoke-RestMethod -Method Post "http://localhost:8082/api/admin/settlement-jobs?
 # 강제 종료로 "실행 중"에 묶였으면 먼저 복구한 뒤 위 명령으로 재시작
 Invoke-RestMethod -Method Post "http://localhost:8082/api/admin/settlement-jobs/recover?date=2026-11-30"
 Invoke-RestMethod "http://localhost:8082/api/admin/reconciliations?date=2026-11-30&type=AMOUNT_MISMATCH&size=20"
+# 정산 확정(음수는 다음 정산으로 이월), 지급 표시, 남은 음수 조회
+Invoke-RestMethod -Method Post "http://localhost:8082/api/admin/settlements/confirm?date=2026-11-30"
+Invoke-RestMethod -Method Post "http://localhost:8082/api/admin/settlements/pay?date=2026-11-30"
+Invoke-RestMethod "http://localhost:8082/api/admin/settlements/carryovers"
 ```

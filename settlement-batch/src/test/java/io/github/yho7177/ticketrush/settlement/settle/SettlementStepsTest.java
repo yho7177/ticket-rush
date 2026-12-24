@@ -172,8 +172,8 @@ class SettlementStepsTest extends SettlementTestBase {
     @Test
     void 확정되거나_지급된_정산은_다시_돌려도_그대로다() throws Exception {
         run();
-        jdbc.update("UPDATE settlement SET status = 'CONFIRMED' WHERE organizer_id = 1");
-        jdbc.update("UPDATE settlement SET status = 'PAID' WHERE organizer_id = 2");
+        lock(1, "CONFIRMED");
+        lock(2, "PAID");
         List<Map<String, Object>> locked = jdbc.queryForList("SELECT * FROM settlement WHERE organizer_id IN (1, 2) ORDER BY id");
         List<Object> calculated = settlement(D, 3);
 
@@ -225,7 +225,8 @@ class SettlementStepsTest extends SettlementTestBase {
         jdbc.update("DELETE FROM settlement_detail WHERE payment_id = 60");
         jdbc.update("UPDATE settlement_detail SET settle_date = '2026-11-29' WHERE payment_id = 70");
         jdbc.update("UPDATE reconciliation_result SET result_type = 'STATUS_MISMATCH' WHERE payment_id = 80");
-        jdbc.update("UPDATE settlement SET pg_fee = pg_fee + 1, status = 'CONFIRMED' WHERE organizer_id = 3");
+        jdbc.update("UPDATE settlement SET pg_fee = pg_fee + 1 WHERE organizer_id = 3");
+        lock(3, "CONFIRMED");
 
         Map<ReportItem, Long> counts = reporter.count(D);
 

@@ -230,9 +230,25 @@ abstract class SettlementTestBase {
                 .collect(Collectors.toMap(c -> c.getId().getTag("step"), Counter::count));
     }
 
-    /** data-gen/settlement-check.sql을 그대로 돌린다. "항목: 기대 실제 SAME|DIFF" */
+    /** 이월 없이 확정(또는 지급)된 것으로 만든다. 지급액이 양수인 행에만 쓴다 */
+    void lock(long organizerId, String status) {
+        jdbc.update("""
+                UPDATE settlement SET status = ?, carry_in = 0, final_payout = payout_amount, carry_out = 0,
+                                      confirmed_at = NOW(6), paid_at = IF(? = 'PAID', NOW(6), NULL)
+                 WHERE organizer_id = ?""", status, status, organizerId);
+    }
+
     List<String> settlementCheck(LocalDate date) throws IOException {
-        String sql = Files.readString(Path.of("../data-gen/settlement-check.sql")).strip().replaceFirst(";$", "");
+        return check("settlement-check.sql", date);
+    }
+
+    List<String> carryoverCheck() throws IOException {
+        return check("carryover-check.sql", D);
+    }
+
+    /** data-gen의 검산 SQL을 그대로 돌린다. "항목: 기대 실제 SAME|DIFF" */
+    private List<String> check(String file, LocalDate date) throws IOException {
+        String sql = Files.readString(Path.of("../data-gen", file)).strip().replaceFirst(";$", "");
         return jdbc.execute((ConnectionCallback<List<String>>) connection -> {
             try (Statement statement = connection.createStatement()) {
                 statement.execute("SET @settle_date = '" + date + "'");

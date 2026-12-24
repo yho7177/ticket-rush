@@ -21,7 +21,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /**
- * db/migration 스크립트(V1~V7)를 실제 MySQL 8.4에 적용해 스키마와 핵심 제약을 확인한다.
+ * db/migration 스크립트(V1~V8)를 실제 MySQL 8.4에 적용해 스키마와 핵심 제약을 확인한다.
  * Docker가 없으면 건너뛴다.
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -42,9 +42,9 @@ class SchemaMigrationTest {
     }
 
     @Test
-    void 마이그레이션_7개가_모두_적용된다() {
+    void 마이그레이션_8개가_모두_적용된다() {
         assertThat(migrateResult.success).isTrue();
-        assertThat(migrateResult.migrationsExecuted).isEqualTo(7);
+        assertThat(migrateResult.migrationsExecuted).isEqualTo(8);
     }
 
     @Test
@@ -134,6 +134,28 @@ class SchemaMigrationTest {
                     + "VALUES ('2026-11-30', 'pg_v6_1', 1, 'REFUND', 1000, 0, NOW(6))"))
                     .isInstanceOf(SQLException.class)
                     .hasMessageContaining("ck_pg_transaction_tx_type");
+        }
+    }
+
+    @Test
+    void 확정된_정산은_이월_등식이_맞아야_저장된다() throws SQLException {
+        try (Connection conn = connect(); Statement st = conn.createStatement()) {
+            long organizerId = insert(st, "INSERT INTO organizer (name, platform_fee_rate, created_at) VALUES ('이월', 0.0500, NOW(6))");
+            st.executeUpdate("INSERT INTO settlement (settle_date, organizer_id, total_sales, total_refunds, platform_fee, "
+                    + "pg_fee, payout_amount, status) VALUES ('2026-11-30', " + organizerId + ", 50, 0, 0, 0, 50, 'CALCULATED')");
+            String confirm = "UPDATE settlement SET status = '%s', carry_in = %s, final_payout = %s, carry_out = %s, "
+                    + "confirmed_at = NOW(6), paid_at = %s WHERE organizer_id = " + organizerId;
+
+            for (String wrong : List.of(
+                    "UPDATE settlement SET status = 'CONFIRMED' WHERE organizer_id = " + organizerId,   // 이월 값 없음
+                    confirm.formatted("CONFIRMED", "-80", "0", "-31", "NULL"),   // 1원 어긋남
+                    confirm.formatted("CONFIRMED", "-80", "-30", "0", "NULL"),   // 음수 지급
+                    confirm.formatted("CONFIRMED", "-20", "50", "-20", "NULL"),  // 빼지 않고 지급
+                    confirm.formatted("PAID", "-80", "0", "-30", "NOW(6)"))) {   // 줄 돈이 없는데 지급
+                assertThatThrownBy(() -> st.executeUpdate(wrong)).as(wrong)
+                        .isInstanceOf(SQLException.class).hasMessageContaining("ck_settlement_carryover");
+            }
+            assertThat(st.executeUpdate(confirm.formatted("CONFIRMED", "-80", "0", "-30", "NULL"))).isEqualTo(1);
         }
     }
 

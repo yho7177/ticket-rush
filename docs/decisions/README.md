@@ -31,8 +31,9 @@
 | [0025](0025-reconciliation-chunk-5000.md) | 대사 Job 청크를 로드맵의 1,000에서 측정으로 5,000으로 바꿈(적재 −24%) |
 | [0026](0026-sale-and-refund-lines.md) | 같은 날 환불돼도 SALE·REFUND 두 줄, 환불 줄은 SALE 줄을 그대로 뒤집음 |
 | [0027](0027-refund-needs-both-sides.md) | 환불 차감은 우리 환불 기록과 PG 취소 줄이 둘 다 있을 때만 |
-| [0028](0028-negative-payout.md) | 음수 지급액은 그대로 저장, 이월은 8단계 |
+| [0028](0028-negative-payout.md) | 음수 지급액은 그대로 저장, 이월은 8단계(0033) |
 | [0029](0029-settlement-restart-resume.md) | 정산 Step 재시작은 커밋된 청크 다음부터 이어 하기(대사 Step과 다름) |
 | [0030](0030-settlement-detail-key.md) | settlement_detail PK를 (pg_tx_id, line_type)으로(V7), 파티션 재실행 데드락 방지 |
 | [0031](0031-settlement-retry-and-skip.md) | 정산 재시도·skip: 일시 오류 3번, 데이터 오류는 batch_skip_log 기준 Job 전체 100건까지 |
 | [0032](0032-nightly-scheduler-and-recovery.md) | 야간 정산은 앱 안 스케줄러(02:00 서울, D-1), 강제 종료로 묶인 실행은 운영자가 recover API로 복구 |
+| [0033](0033-carryover-at-confirm.md) | 음수 지급액은 정산을 확정할 때 이월(V8), 확정·지급 표시는 관리자 API |

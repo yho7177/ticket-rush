@@ -21,7 +21,7 @@ dependencies {
     testImplementation(libs.testcontainers.mysql)
 }
 
-// SettlementStepsTest가 검산 SQL을 직접 돌린다. 파일이 바뀌면 테스트도 다시 돈다
+// 정산 테스트가 검산 SQL을 직접 돌린다. 파일이 바뀌면 테스트도 다시 돈다
 tasks.test {
-    inputs.file(rootProject.file("data-gen/settlement-check.sql"))
+    inputs.files(rootProject.file("data-gen/settlement-check.sql"), rootProject.file("data-gen/carryover-check.sql"))
 }

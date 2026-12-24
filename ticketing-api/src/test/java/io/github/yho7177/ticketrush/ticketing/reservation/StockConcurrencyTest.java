@@ -30,6 +30,7 @@ class StockConcurrencyTest extends IntegrationTestSupport {
     private static final int STOCK = 100;
     private static final int REQUESTS = 1_000;
 
+    @Autowired ReservationLifecycle lifecycle;
     @Autowired ReservationService reservationService;
     @Autowired StockStrategies strategies;
     @Autowired JdbcTemplate jdbc;
@@ -72,6 +73,39 @@ class StockConcurrencyTest extends IntegrationTestSupport {
         assertThat(fixtures.dbRemaining(gradeId)).isZero();
         // Redis 재고 = DB 재고
         assertThat(fixtures.redisRemaining(gradeId)).isEqualTo(fixtures.dbRemaining(gradeId));
+    }
+
+    @DisplayName("예매와 결제 전 취소가 동시에 몰려도 돌아온 재고가 사라지지 않는다")
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"pessimistic", "optimistic", "conditional", "redisson", "redis-lua"})
+    void 예매와_재고_반환이_겹쳐도_재고가_맞는다(String strategyName) throws Exception {
+        int n = 100;
+        StockDecreaseStrategy strategy = strategies.get(strategyName);
+        EventDetail event = fixtures.eventOnSale(3 * n);
+        long eventId = event.id();
+        long gradeId = event.grades().getFirst().id();
+        List<Long> members = fixtures.members(2 * n);
+        List<Long> toCancel = members.subList(0, n).stream()
+                .map(m -> reservationService.reserve(eventId, m, new ReserveRequest(gradeId, 1),
+                        UUID.randomUUID().toString(), strategy).reservation().reservationId())
+                .toList();
+
+        // 짝수 번째는 취소, 홀수 번째는 새 예매
+        Race.Outcome outcome = Race.run(2 * n, i -> {
+            if (i % 2 == 0) {
+                assertThat(lifecycle.cancelPending(toCancel.get(i / 2))).isTrue();
+                return new ReservationDtos.ReservationResult(null, true);
+            }
+            return reservationService.reserve(eventId, members.get(n + i / 2), new ReserveRequest(gradeId, 1),
+                    UUID.randomUUID().toString(), strategy);
+        });
+        System.out.printf("[재고 반환] %-12s 예매 %d / 취소 %d / 실패 %s / DB 남은 재고 %d(맞는 값 %d)%n", strategyName,
+                outcome.created(), outcome.replayed(), outcome.failures(), fixtures.dbRemaining(gradeId), 2 * n);
+
+        assertThat(outcome.failures()).isEmpty();
+        assertThat(outcome.created()).isEqualTo(n);
+        assertThat(fixtures.dbRemaining(gradeId)).isEqualTo(2 * n);
+        assertThat(fixtures.redisRemaining(gradeId)).isEqualTo(2 * n);
     }
 
     @DisplayName("같은 회원이 동시에 10번 요청해도 예매는 1건")

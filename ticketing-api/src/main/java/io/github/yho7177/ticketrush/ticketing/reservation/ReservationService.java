@@ -27,6 +27,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class ReservationService {
 
+    /** reservation.idempotency_key VARCHAR(64) */
+    private static final int MAX_KEY_LENGTH = 64;
+
     private final EventRepository eventRepository;
     private final TicketGradeRepository gradeRepository;
     private final MemberRepository memberRepository;
@@ -70,6 +73,9 @@ public class ReservationService {
     ReservationResult reserve(long eventId, long memberId, ReserveRequest request, String idempotencyKey,
                               StockDecreaseStrategy strategy) {
         String key = (idempotencyKey == null || idempotencyKey.isBlank()) ? UUID.randomUUID().toString() : idempotencyKey;
+        if (key.length() > MAX_KEY_LENGTH) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
 
         Optional<Reservation> previous = reservationRepository.findByIdempotencyKey(key);
         if (previous.isPresent()) {

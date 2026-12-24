@@ -42,6 +42,23 @@ class ReservationApiTest extends IntegrationTestSupport {
     }
 
     @Test
+    void 멱등_키가_64자를_넘으면_400이고_64자까지는_받는다() throws Exception {
+        var event = fixtures.eventOnSale(10);
+        long memberId = fixtures.members(1).getFirst();
+        String path = "/api/events/" + event.id() + "/reservations";
+        String body = "{\"ticketGradeId\": %d, \"quantity\": 1}".formatted(event.grades().getFirst().id());
+
+        mvc.perform(post(path).header("X-Member-Id", memberId).header("Idempotency-Key", "k".repeat(65))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mvc.perform(post(path).header("X-Member-Id", memberId)
+                        .header("Idempotency-Key", (java.util.UUID.randomUUID() + "k".repeat(64)).substring(0, 64))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
     void 공연_등록부터_예매_멱등_매진까지() throws Exception {
         long organizerId = fixtures.organizer();
         List<Long> members = fixtures.members(3);

@@ -25,8 +25,12 @@ public interface TicketGradeRepository extends JpaRepository<TicketGrade, Long> 
             + "where g.id = :id and g.remainingQuantity >= :quantity")
     int decreaseIfEnough(@Param("id") Long id, @Param("quantity") int quantity);
 
-    /** 만료·취소·환불로 재고를 돌려놓는다. */
+    /**
+     * 만료·취소·환불로 재고를 돌려놓는다. version도 올려야 한다. 낙관적 락·Redisson 전략은 읽은 재고에서 뺀 값을
+     * 그대로 저장하므로, 그 사이 돌아온 재고를 version 충돌로 알아채지 못하면 덮어써서 잃는다.
+     */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
-    @Query("update TicketGrade g set g.remainingQuantity = g.remainingQuantity + :quantity where g.id = :id")
+    @Query("update TicketGrade g set g.remainingQuantity = g.remainingQuantity + :quantity, g.version = g.version + 1 "
+            + "where g.id = :id")
     int increase(@Param("id") Long id, @Param("quantity") int quantity);
 }

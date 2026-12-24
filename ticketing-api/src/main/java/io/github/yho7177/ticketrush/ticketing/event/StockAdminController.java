@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 재고 검사·재동기화(관리자). 인증은 로드맵 결정대로 두지 않는다. */
+/** 재고 검사·재동기화(관리자). 로컬 실행만 전제로 해서 인증은 두지 않는다. */
 @RestController
 public class StockAdminController {
 

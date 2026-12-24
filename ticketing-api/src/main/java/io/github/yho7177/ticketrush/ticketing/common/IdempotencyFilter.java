@@ -72,6 +72,13 @@ public class IdempotencyFilter extends OncePerRequestFilter {
         try {
             saved = redis.opsForHash().entries(base);
             locked = saved.isEmpty() ? redis.opsForValue().setIfAbsent(lock, "1", LOCK_TTL) : null;
+            if (Boolean.TRUE.equals(locked)) {
+                // 조회와 락 사이에 앞 요청이 응답을 저장하고 락을 풀었을 수 있다. 다시 처리하면 409가 성공 응답을 덮는다
+                saved = redis.opsForHash().entries(base);
+                if (!saved.isEmpty()) {
+                    redis.delete(lock);
+                }
+            }
         } catch (RuntimeException e) {
             log.warn("Idempotency 저장소(Redis) 사용 불가, 키 없이 처리: {}", e.getMessage());
             chain.doFilter(request, response);

@@ -1,7 +1,7 @@
 # 대사 300만 건 (6단계)
 
 5단계에서 만든 하루치(결제 300만)와 불일치를 섞은 PG 파일로 `nightlySettlementJob` 앞단(적재 → 양방향 대사 → 판정)을 돌린 결과.
-실행: [data-gen/README.md](../../data-gen/README.md), 설계: [ADR 0023](../decisions/0023-reconciliation-job.md)·[ADR 0024](../decisions/0024-reconciliation-halt-and-restart.md)·[ADR 0025](../decisions/0025-reconciliation-chunk-5000.md), 흐름: [그림](../blog/nightly-settlement-flow-draft.md).
+실행: [data-gen/README.md](../../data-gen/README.md), 설계: [ADR 0023](../decisions/0023-reconciliation-job.md)·[ADR 0024](../decisions/0024-reconciliation-halt-and-restart.md)·[ADR 0025](../decisions/0025-reconciliation-chunk-5000.md), 흐름: [그림](../decisions/0023-reconciliation-job.md#흐름).
 
 ## 조건
 

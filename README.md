@@ -17,7 +17,7 @@
 ```mermaid
 flowchart LR
     user["사용자 · k6"] -->|"예매 · 결제 · 환불"| api["ticketing-api<br/>:8080"]
-    api -->|"중복 확인 · 재고 차감 (Lua)"| redis[("Redis 7")]
+    api -->|"재고 (Lua) · 멱등 키"| redis[("Redis 7")]
     api -->|"조건부 UPDATE<br/>UNIQUE · CHECK"| mysql[("MySQL 8.4")]
     api -->|"승인 · 조회 · 취소"| pg["mock-pg<br/>:8081"]
     pg -.->|"웹훅 (중복 · 지연)"| api
@@ -42,7 +42,7 @@ flowchart LR
 
 | 문제 | 선택 | 이유 |
 |---|---|---|
-| 초과 판매 | Redis Lua로 먼저 거르고, DB 조건부 UPDATE와 제약이 마지막으로 막는다 | 둘이 어긋나도 덜 팔리는 쪽으로만 어긋난다 ([ADR 0011](docs/decisions/0011-two-layer-stock-defense.md)) |
+| 초과 판매 | 기본값은 DB 조건부 UPDATE 한 문장이고, `CHECK`와 `UNIQUE`가 마지막으로 막는다. 설정을 바꾸면 Redis Lua가 그 앞에서 먼저 거른다 | 외부 시스템 없이 확인과 차감이 한 번에 끝난다. Redis Lua를 써도 덜 팔리는 쪽으로만 어긋난다 ([ADR 0012](docs/decisions/0012-pluggable-stock-strategies.md), [0011](docs/decisions/0011-two-layer-stock-defense.md)) |
 | PG 응답이 끊김 | 실패로 단정하지 않고 PG 조회나 웹훅으로 확정한다. PG는 트랜잭션 밖에서 부른다 | PG에서는 승인됐을 수 있다 ([ADR 0015](docs/decisions/0015-payment-flow.md)) |
 | 응답과 웹훅이 함께 옴, 결제 버튼 두 번 | 상태를 조건부 UPDATE로 바꾸고 Idempotency-Key를 저장한다 | 먼저 바꾼 쪽만 반영되고 PG는 한 번만 부른다 ([ADR 0017](docs/decisions/0017-idempotency-filter.md)) |
 | 그래도 어긋난 거래 | 다음 날 PG 파일과 양방향으로 대사하고, 불일치가 1%를 넘으면 정산 전에 멈춘다 | 틀린 입력으로 돈을 계산하지 않는다 ([ADR 0024](docs/decisions/0024-reconciliation-halt-and-restart.md)) |
@@ -119,5 +119,5 @@ docker compose up -d --build   # MySQL, Redis, Prometheus, Grafana, 앱 3개
 
 - 실제 PG 연동과 송금은 없다. PG는 `mock-pg`이고, 지급은 상태와 시각만 기록한다.
 - 부분 환불은 없다. 환불하면 수수료까지 모두 돌려준다.
-- 관리자 API에 인증이 없다. 로컬 실행만 전제로 한다.
+- 로그인과 관리자 인증이 없다. 회원은 요청에 담긴 번호로 구분한다. 로컬 실행만 전제로 한다.
 - `settlement-batch`는 한 대만 띄우는 것을 전제로 한다([ADR 0032](docs/decisions/0032-nightly-scheduler-and-recovery.md)).
